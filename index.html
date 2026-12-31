@@ -84,6 +84,10 @@ p { margin: 0; overflow-wrap: anywhere; }
 .auswahl { display: flex; flex-direction: column; gap: 8px; }
 .meldung { background: var(--flaeche); border: 2px solid var(--blut); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; }
 .liebe { height: 9.5em; overflow: auto; } /* feste Höhe, damit verliebt und nicht verliebt gleich aussehen */
+.karten { display: flex; gap: 14px; }
+.karte { flex: 1; min-width: 0; aspect-ratio: 5 / 7; display: grid; place-items: center; padding: 8px; overflow: hidden; border: 2px solid var(--rand); border-radius: 10px; background: var(--flaeche); }
+.karte .motiv { width: 78%; height: 78%; filter: blur(9px); background: radial-gradient(circle at 50% 30%, var(--licht) 0 24%, transparent 25%), linear-gradient(to top, var(--leise) 0 42%, transparent 43%); }
+.karte.offen { border-color: var(--licht); font: 700 24px/1.1 var(--schrift-titel); text-align: center; overflow-wrap: anywhere; }
 .ergebnis { background: var(--flaeche); border-radius: 6px; padding: 16px; font-size: 21px; font-weight: 700; overflow-wrap: anywhere; }
 
 /* Verbindung und Einladung */
@@ -167,7 +171,11 @@ const ROLLEN = {
   seherin: "Seherin",
   hexe: "Hexe",
   amor: "Amor",
+  jaeger: "Jäger",
+  maedchen: "Blinzelmädchen",
+  dieb: "Dieb",
 };
+const SONDERROLLEN = ["seherin", "hexe", "jaeger", "amor", "maedchen"];
 
 const rolleGueltig = (rolle) => typeof rolle === "string" && Object.hasOwn(ROLLEN, rolle);
 
@@ -227,23 +235,27 @@ function schrittFertig(game, actions) {
 
 // Kennung des laufenden Aufrufs, null heisst, es muss niemand auf die Erzählerstimme warten.
 function wachKennung(game) {
-  if (!mitErzaehler(game) || !["amor", "night"].includes(game.phase)) return null;
-  return [game.gameId, game.round, game.phase === "amor" ? "amor" : nachtSchritt(game)].join("/");
+  if (!mitErzaehler(game) || !["dieb", "amor", "night"].includes(game.phase)) return null;
+  return [game.gameId, game.round, game.phase === "night" ? nachtSchritt(game) : game.phase].join("/");
 }
 
 // Erst nach dem Aufruf setzt der Gastgeber game.wach, vorher sehen alle nur den ruhigen Schirm.
 const istWach = (game) => wachKennung(game) === null || game.wach === wachKennung(game);
 
-// Nur bei Amors Wahl und in der Nacht mit Erzähler eingeschränkt, sonst gelten die Regeln der jeweiligen Phase.
+// Nur bei der Wahl von Dieb und Amor und in der Nacht mit Erzähler eingeschränkt, sonst gelten die Regeln der jeweiligen Phase.
 function istDran(game, id) {
   if (!istWach(game)) return false;
-  if (game.phase === "amor") return lebende(game).some((p) => p.id === id && p.role === "amor");
+  if (["dieb", "amor"].includes(game.phase)) return lebende(game).some((p) => p.id === id && p.role === game.phase);
   if (game.phase !== "night" || !mitErzaehler(game)) return true;
   return lebende(game).some((p) => p.id === id && p.role === NACHT_ROLLEN[nachtSchritt(game)]);
 }
 
-// Beim Erbe handelt nur der tote Hauptmann, alle anderen sehen zu.
-const darfHandeln = (game, id) => (game.phase === "erbe" ? game.erbe?.id === id : istDran(game, id));
+// Beim Erbe handelt nur der tote Hauptmann, beim Schuss nur der tote Jäger, alle anderen sehen zu.
+function darfHandeln(game, id) {
+  if (game.phase === "erbe") return game.erbe?.id === id;
+  if (game.phase === "hunter") return game.hunter?.id === id;
+  return istDran(game, id);
+}
 
 // ----- Hauptmann -----
 
@@ -272,10 +284,33 @@ function losEntscheid(gameId, ids) {
   return sortiert[((hash ^ (hash >>> 13)) >>> 0) % sortiert.length];
 }
 
-// Beginn der ersten Nacht, mit Amor kommt zuerst dessen Wahl.
+// Beginn der ersten Nacht, zuerst wählt der Dieb, dann Amor. Nach der Wahl des Diebs ist keiner mehr im roster.
 function ersteNacht(game) {
-  const amor = game.roster.some((p) => p.role === "amor");
-  return { phase: amor ? "amor" : "night", nightStep: amor ? null : ersterSchritt(game) };
+  const phase = ["dieb", "amor"].find((r) => game.roster.some((p) => p.role === r)) || "night";
+  return { phase, nightStep: phase === "night" ? ersterSchritt(game) : null };
+}
+
+// ----- Dieb -----
+
+const maxWoelfe = (spielerzahl) => (spielerzahl <= 11 ? 2 : spielerzahl <= 17 ? 3 : 4);
+
+// Zieht die zwei Karten für den Dieb. Nur der Gastgeber ruft das beim Start auf, nextState bleibt rein.
+function zieheDiebKarten(spieler) {
+  const topf = ["dorf", ...SONDERROLLEN.filter((r) => !spieler.some((p) => p.role === r))];
+  // Werwolf nur, wenn die Wölfe danach innerhalb der Grenze und weiter in der Minderheit sind.
+  const woelfe = spieler.filter((p) => p.role === "wolf").length;
+  if (woelfe < maxWoelfe(spieler.length) && (woelfe + 1) * 2 < spieler.length) topf.push("wolf");
+  if (topf.length === 1) return ["dorf", "dorf"];
+  const zieh = () => topf.splice(Math.floor(Math.random() * topf.length), 1)[0];
+  return [zieh(), zieh()];
+}
+
+const diebWahlGueltig = (pick) => pick === "0" || pick === "1";
+
+// Die Rolle hinter der getippten Karte, fehlt sie im Spielstand, ist es ein Dorfbewohner.
+function diebKarte(game, pick) {
+  const rolle = game.diebKarten?.[Number(pick)];
+  return rolleGueltig(rolle) && rolle !== "dieb" ? rolle : "dorf";
 }
 
 const ANSAGE_BEGINN = {
@@ -305,7 +340,8 @@ function ansagen(alt, neu) {
   const wer = (id) => neu.roster.find((p) => p.id === id);
   const vorher = alt.phase === "night" ? nachtSchritt(alt) : null;
   const jetzt = neu.phase === "night" ? nachtSchritt(neu) : null;
-  const deaths = neu.report?.deaths || [];
+  // Nach dem Jägerschuss stehen die früheren Toten noch im Bericht, angesagt werden nur die neuen.
+  const deaths = (neu.report?.deaths || []).filter((id) => !Object.hasOwn(alt.dead || {}, id));
   const ausLiebe = (id) => neu.dead[id]?.cause === "liebe";
   const sagLiebestod = () => deaths.filter(ausLiebe).forEach((id) => sag(`${wer(id).name} ist aus Liebeskummer gestorben.`));
 
@@ -313,9 +349,20 @@ function ansagen(alt, neu) {
     sag("Wählt jetzt euren Hauptmann. Seine Stimme entscheidet bei Gleichstand.");
   }
   if (neu.phase === "gewaehlt" && alt.phase !== "gewaehlt") sag(`${wer(neu.hauptmann).name} ist euer Hauptmann.`);
-  if (neu.phase === "amor" && alt.phase !== "amor") {
+  if (neu.phase === "dieb" && alt.phase !== "dieb") {
     sag("Es wird Nacht. Alle schließen die Augen.");
     pause(3000);
+    rufe("Der Dieb erwacht und zieht eine der beiden Karten.");
+  }
+  if (alt.phase === "dieb" && neu.phase !== "dieb") {
+    sag("Der Dieb schläft wieder ein.");
+    pause(2000);
+  }
+  if (neu.phase === "amor" && alt.phase !== "amor") {
+    if (alt.phase !== "dieb") {
+      sag("Es wird Nacht. Alle schließen die Augen.");
+      pause(3000);
+    }
     rufe("Amor erwacht und wählt zwei Verliebte.");
   }
   if (alt.phase === "amor" && neu.phase === "verliebt") {
@@ -323,7 +370,7 @@ function ansagen(alt, neu) {
     pause(2000);
     sag("Jetzt öffnen alle kurz die Augen und schauen verdeckt auf ihr eigenes Handy. Dort steht, ob ihr verliebt seid. Tippt dann auf Gesehen.");
   }
-  if (jetzt && !vorher) {
+  if (jetzt && !vorher && alt.phase !== "dieb") {
     sag(alt.phase === "verliebt" ? "Alle schließen wieder die Augen." : "Es wird Nacht. Alle schließen die Augen.");
     pause(3000);
   }
@@ -348,6 +395,12 @@ function ansagen(alt, neu) {
     else sag(neu.report?.tie ? "Gleichstand. Niemand stirbt." : "Niemand wurde verurteilt.");
     sagLiebestod();
   }
+  if (alt.phase === "hunter") {
+    const opfer = wer(deaths[0]);
+    if (opfer) sag(`Der Jäger hat ${opfer.name} erschossen. ${opfer.name} war ${ROLLEN[opfer.role]}.`);
+    sagLiebestod();
+  }
+  if (neu.phase === "hunter") sag(`${wer(neu.hunter.id).name} war der Jäger und gibt noch einen Schuss ab.`);
   if (neu.phase === "erbe" && alt.phase !== "erbe") {
     sag(`${wer(neu.erbe.id).name} war euer Hauptmann und bestimmt jetzt seinen Nachfolger.`);
   }
@@ -371,7 +424,8 @@ function sieger(game) {
   return leben.find((p) => p.id === game.hauptmann)?.role === "wolf" ? "wolf" : null;
 }
 
-// Trägt Tote ein (samt Liebestod) und bestimmt die Folgephase (Sieg, sonst Erbe des Hauptmanns, sonst next).
+// Trägt Tote ein (samt Liebestod) und bestimmt die Folgephase (Jägerschuss, sonst Sieg, sonst Erbe des Hauptmanns,
+// sonst next). Stehen in patch.report schon Tote, kommen die neuen dazu.
 function aufloesen(game, tote, next, patch) {
   const dead = { ...game.dead };
   const deaths = [];
@@ -385,7 +439,12 @@ function aufloesen(game, tote, next, patch) {
     const partner = partnerVon(game, t.id);
     if (partner) stirbt(partner, "liebe");
   }
-  const neu = { ...game, ...patch, report: { ...patch.report, deaths }, dead, step: game.step + 1 };
+  const neu = {
+    ...game, ...patch, report: { ...patch.report, deaths: [...(patch.report.deaths || []), ...deaths] }, dead, step: game.step + 1,
+  };
+  // Der Schuss fällt immer vor der Prüfung auf Sieg, außer es ist niemand mehr da.
+  const jaeger = game.roster.find((p) => p.role === "jaeger" && deaths.includes(p.id));
+  if (jaeger && lebende(neu).length) return { ...neu, phase: "hunter", hunter: { id: jaeger.id, next } };
   const winner = sieger(neu);
   if (winner) return { ...neu, phase: "end", winner };
   if (neu.hauptmann && Object.hasOwn(dead, neu.hauptmann)) return { ...neu, phase: "erbe", erbe: { id: neu.hauptmann, next } };
@@ -424,6 +483,20 @@ function nextState(game, actions) {
     };
     const winner = sieger(neu);
     return winner ? { ...neu, phase: "end", winner } : neu;
+  }
+
+  if (game.phase === "hunter") {
+    const a = aktion(game.hunter.id);
+    if (!a?.done || !lebt(a.pick)) return null;
+    return aufloesen(game, [{ id: a.pick, cause: "hunter" }], game.hunter.next, { hunter: null, report: game.report || {} });
+  }
+
+  if (game.phase === "dieb") {
+    const dieb = leben.find((p) => p.role === "dieb");
+    const a = dieb ? aktion(dieb.id) : null;
+    if (dieb && (!a?.done || !diebWahlGueltig(a.pick))) return null;
+    const roster = game.roster.map((p) => (p === dieb ? { ...p, role: diebKarte(game, a.pick) } : p));
+    return { ...game, roster, diebId: dieb?.id ?? null, step: game.step + 1, ...ersteNacht({ ...game, roster }) };
   }
 
   if (game.phase === "amor") {
@@ -491,16 +564,17 @@ function lobbyZustand(vorher) {
     roster: [], dead: {}, healUsed: false, poisonUsed: false, report: null, lovers: [], winner: null,
     erzaehler: vorher?.erzaehler !== false, nightStep: null,
     hauptmannAn: vorher?.hauptmannAn !== false, hauptmann: null, erbe: null, wach: null,
+    hunter: null, diebKarten: null, diebId: null,
   };
 }
 
-function startZustand(game, spieler) {
+function startZustand(game, spieler, diebKarten = null) {
   const roster = spieler
     .map((p) => ({ id: p.id, name: p.name, role: p.role }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const neu = {
     ...lobbyZustand(null), gameId: game.gameId, step: game.step + 1, round: 1, roster,
-    erzaehler: mitErzaehler(game), hauptmannAn: mitHauptmann(game),
+    erzaehler: mitErzaehler(game), hauptmannAn: mitHauptmann(game), diebKarten,
   };
   return { ...neu, ...(mitHauptmann(game) ? { phase: "wahl" } : ersteNacht(neu)) };
 }
@@ -512,9 +586,9 @@ function startHindernis(spieler) {
   if (spieler.some((p) => !rolleGueltig(p.role))) return "Es fehlen noch Rollen.";
   if (zahl("wolf") < 1) return "Es muss mindestens ein Werwolf dabei sein.";
   if (zahl("wolf") * 2 >= spieler.length) return "Es sind zu viele Werwölfe dabei.";
-  if (["seherin", "hexe", "amor"].some((r) => zahl(r) > 1)) {
-    return "Seherin, Hexe und Amor darf es nur einmal geben. Prüft bitte eure Karten.";
-  }
+  if (zahl("wolf") > maxWoelfe(spieler.length)) return "Zu viele Werwölfe für diese Spielerzahl.";
+  const doppelt = [...SONDERROLLEN, "dieb"].find((r) => zahl(r) > 1);
+  if (doppelt) return `Die Karte ${ROLLEN[doppelt]} darf es nur einmal geben. Prüft bitte eure Karten.`;
   return null;
 }
 
@@ -528,7 +602,7 @@ const S = {
 
 const PRAEFIX = "werwolf-raum-";
 const BUCHSTABEN = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-const PHASEN = ["lobby", "wahl", "gewaehlt", "amor", "verliebt", "night", "day", "vote", "verdict", "erbe", "end"];
+const PHASEN = ["lobby", "wahl", "gewaehlt", "dieb", "amor", "verliebt", "night", "hunter", "day", "vote", "verdict", "erbe", "end"];
 const MAX_SPIELER = 20;
 
 let raum = null;             // { code, host, neu, unerreichbar }
@@ -625,21 +699,10 @@ function zustandGueltig(z) {
     && g.roster.every((p) => istObjekt(p) && typeof p.id === "string")
     && (g.lovers === undefined || (Array.isArray(g.lovers) && g.lovers.every((id) => typeof id === "string")))
     && (g.hauptmann === undefined || g.hauptmann === null || typeof g.hauptmann === "string")
-    && (g.phase !== "erbe" || (istObjekt(g.erbe) && typeof g.erbe.id === "string" && ["day", "verdict"].includes(g.erbe.next)))
+    && ["erbe", "hunter"].every((x) => g.phase !== x
+      || (istObjekt(g[x]) && typeof g[x].id === "string" && ["day", "verdict"].includes(g[x].next)))
     && istObjekt(g.dead) && (g.report === null || (istObjekt(g.report) && Array.isArray(g.report.deaths)))
     && Object.values(z.players).every(istObjekt) && Object.values(z.actions).every(istObjekt);
-}
-
-// Gespeicherte Spiele aus der Zeit mit dem Jäger beginnen wieder in der Lobby, die Spieler bleiben.
-function ohneJaeger(z) {
-  const g = z?.game;
-  if (!istObjekt(g) || !istObjekt(z.players)) return z;
-  const alle = [...(Array.isArray(g.roster) ? g.roster : []), ...Object.values(z.players)];
-  if (g.phase !== "hunter" && !alle.some((p) => p?.role === "jaeger")) return z;
-  const game = lobbyZustand(g);
-  const players = Object.fromEntries(Object.entries(z.players).filter(([, p]) => istObjekt(p))
-    .map(([id, p]) => [id, { name: p.name, role: null, gameId: p.gameId === g.gameId ? game.gameId : null }]));
-  return { game, players, actions: {} };
 }
 
 // ===== Gastgeber, nur hier liegt der gültige Spielstand =====
@@ -691,8 +754,14 @@ function hostAnwenden(op) {
   if (op.t === "action" && istObjekt(data) && spielerIn(id) && data.gameId === g.gameId && data.step === g.step
     && darfHandeln(g, id)) {
     const ziel = (x) => (typeof x === "string" ? x.slice(0, 12) : null);
+    let pick = ziel(data.pick);
+    // Beim Dieb gilt der erste Tipp, danach lässt sich die Karte nicht mehr wechseln.
+    if (g.phase === "dieb") pick = [gueltigeAktion(g, S.actions, id)?.pick, pick].find(diebWahlGueltig) ?? null;
+    // Abstimmung und Schuss zählen nur als abgegeben, wenn sie einem lebenden Spieler gelten.
+    const wahlFehlt = g.phase === "dieb" ? pick === null
+      : ["vote", "hunter"].includes(g.phase) && !lebende(g).some((p) => p.id === pick);
     S.actions[id] = {
-      pick: ziel(data.pick), pick2: ziel(data.pick2), heal: data.heal === true, poison: ziel(data.poison), done: data.done === true,
+      pick, pick2: ziel(data.pick2), heal: data.heal === true, poison: ziel(data.poison), done: data.done === true && !wahlFehlt,
       gameId: g.gameId, step: g.step, n: String(data.n ?? "").slice(0, 12),
     };
   }
@@ -706,7 +775,10 @@ function hostAnwenden(op) {
     }
     if (op.cmd === "start" && g.phase === "lobby") {
       const spieler = lobbySpieler();
-      if (!startHindernis(spieler)) { S.game = startZustand(g, spieler); S.actions = {}; }
+      if (!startHindernis(spieler)) {
+        S.game = startZustand(g, spieler, spieler.some((p) => p.role === "dieb") ? zieheDiebKarten(spieler) : null);
+        S.actions = {};
+      }
     }
     if ((op.cmd === "neueRunde" && g.phase === "end") || (op.cmd === "abbrechen" && g.phase !== "lobby")
       || (op.cmd === "lobbyLeeren" && g.phase === "lobby")) hostNeueLobby();
@@ -1035,7 +1107,7 @@ function raumStarten(code, host, neu) {
   setzeAdresse(host ? "" : "?raum=" + code);
   if (host && !neu) {
     const alt = ablage.lies("zustand");
-    const stand = ohneJaeger(alt?.state);
+    const stand = alt?.state;
     if (alt?.code === code && zustandGueltig(stand)) {
       S.game = stand.game;
       S.game.erzaehler = mitErzaehler(S.game) && kannSprechen();
@@ -1182,7 +1254,7 @@ function render() {
   const inLobby = Boolean(ich && ich.gameId === g.gameId);
   const beitreten = phase === "lobby" && !inLobby;
 
-  tagFarben(["wahl", "gewaehlt", "day", "vote", "verdict", "erbe"].includes(phase));
+  tagFarben(["wahl", "gewaehlt", "day", "vote", "verdict", "erbe", "hunter"].includes(phase));
   $("beitritt").hidden = !beitreten;
   $("menue-knopf").hidden = false;
   renderKopf(phase, inLobby);
@@ -1194,6 +1266,10 @@ function render() {
   const inhalt = phase === "lobby"
     ? (inLobby ? ansichtLobby(ich) : [...(raum.host ? raumTeil() : []), ...erzaehlerTeil(), ...hauptmannTeil(), ...ansichtWartendeLobby()])
     : ansichtSpiel(phase);
+  const meineRolle = phase === "lobby" ? (inLobby ? ich.role : null) : spielerIn(S.uid)?.role;
+  if (rolleSichtbar && meineRolle === "maedchen" && !$("rolle-knopf").hidden) {
+    inhalt.unshift(absatz("Du darfst nachts heimlich blinzeln, wenn die Werwölfe wach sind."));
+  }
   if (raum.host && mitErzaehler(g) && !stimmeFrei) inhalt.unshift(knopf("Stimme einschalten", stimmeEinschalten));
   $("ansicht").replaceChildren(...inhalt.filter(Boolean));
   if (fokus) {
@@ -1388,13 +1464,15 @@ function ansichtLobby(ich) {
     ...raumTeil(),
     h("h1", {}, "Deine Karte"),
     ...rollenTeil,
-    absatz("Die App kennt Werwolf, Dorfbewohner, Seherin, Hexe und Amor. Andere Karten (zum Beispiel den Jäger) bitte vor dem Austeilen aussortieren.", "leise"),
+    absatz("Karten aus Erweiterungen bitte vor dem Austeilen aussortieren.", "leise"),
     h("h2", {}, spieler.length === 1 ? "1 Spieler" : spieler.length + " Spieler"),
     lobbyListe(spieler),
     absatz(`${eingetragen} von ${spieler.length} haben ihre Rolle eingetragen`),
     summen.length ? h("h2", {}, "Karten im Spiel") : null,
     summen.length ? h("ul", { class: "liste" }, summen.map((x) =>
       h("li", {}, h("span", {}, x.r === "wolf" && x.n > 1 ? "Werwölfe" : ROLLEN[x.r]), h("span", {}, String(x.n))))) : null,
+    summen.some((x) => x.r === "maedchen") && !mitErzaehler(S.game)
+      ? absatz("Das Blinzelmädchen ergibt nur mit Erzählerstimme Sinn.") : null,
     ...erzaehlerTeil(),
     ...hauptmannTeil(),
     absatz(hindernis || "Stimmen die Summen mit euren Karten überein? Dann kann es losgehen.", "leise"),
@@ -1423,8 +1501,9 @@ function fertigText() {
 function toteListe() {
   const deaths = S.game.report?.deaths || [];
   if (!deaths.length) return h("p", { class: "ergebnis" }, "Niemand ist gestorben.");
+  const wie = { liebe: "starb aus Liebeskummer", hunter: "wurde vom Jäger erschossen" };
   return h("div", { class: "ergebnis" }, deaths.map((id) =>
-    absatz(`${nameVon(id)} ${S.game.dead[id]?.cause === "liebe" ? "starb aus Liebeskummer" : "ist tot"}. Die Rolle war ${rollenName(spielerIn(id)?.role)}.`)));
+    absatz(`${nameVon(id)} ${wie[S.game.dead[id]?.cause] || "ist tot"}. Die Rolle war ${rollenName(spielerIn(id)?.role)}.`)));
 }
 
 function stimmenListe(wort = "gegen ") {
@@ -1447,7 +1526,9 @@ function nachfolgerText() {
 
 function ansichtSpiel(phase) {
   const g = S.game;
-  if (phase === "amor" && !istDran(g, S.uid) && !mitErzaehler(g)) return [h("h1", {}, "Nacht 1"), absatz("Amor wählt die Verliebten.")];
+  if (["dieb", "amor"].includes(phase) && !istDran(g, S.uid) && !mitErzaehler(g)) {
+    return [h("h1", {}, "Nacht 1"), absatz(phase === "dieb" ? "Der Dieb wählt seine Karte." : "Amor wählt die Verliebten.")];
+  }
   if (!istDran(g, S.uid)) return [h("h1", {}, "Augen zu"), absatz("Warte auf die Erzählerstimme.")];
   const ich = spielerIn(S.uid);
   const lebtIch = lebende(g).some((p) => p.id === S.uid);
@@ -1469,13 +1550,21 @@ function ansichtSpiel(phase) {
         ...bereitKnopf(lebtIch, "Weiter", `${n} bereit, ${noetig} werden gebraucht`)];
     }
 
-    case "erbe":
-      return [h("h1", {}, g.erbe.next === "day" ? "Tag " + g.round : "Urteil"), hinweis,
-        g.erbe.next === "day" ? absatz("Das ist in der Nacht passiert.") : null,
+    case "hunter":
+    case "erbe": {
+      const { id, next } = g[phase];
+      return [h("h1", {}, next === "day" ? "Tag " + g.round : "Urteil"), hinweis,
+        next === "day" ? absatz("Das ist in der Nacht passiert.") : null,
         stichText(), toteListe(),
-        absatz(`${nameVon(g.erbe.id)} war Hauptmann und bestimmt seinen Nachfolger.`),
-        ...(g.erbe.id === S.uid ? erbeAktion() : []),
+        absatz(phase === "hunter" ? `${nameVon(id)} war Jäger und gibt noch einen Schuss ab.`
+          : `${nameVon(id)} war Hauptmann und bestimmt seinen Nachfolger.`),
+        ...(id !== S.uid ? [] : phase === "hunter" ? letzteWahl("Wen erschießt du?", "Schuss abgeben")
+          : letzteWahl("Wer wird dein Nachfolger?", "Nachfolger bestimmen")),
         ...stimmenListe()];
+    }
+
+    case "dieb":
+      return [h("h1", {}, "Nacht 1"), ...diebAktion()];
 
     case "amor":
       return [h("h1", {}, "Nacht 1"), ...amorAktion()];
@@ -1513,7 +1602,7 @@ function ansichtSpiel(phase) {
         stichText(), toteListe(),
         h("h2", {}, "Alle Rollen"),
         h("ul", { class: "liste" }, g.roster.map((p) => h("li", {}, h("span", {}, sauber(p.name)), h("span", {},
-          rollenName(p.role) + (partnerVon(g, p.id) ? " (verliebt)" : "") + (p.id === g.hauptmann ? " (Hauptmann)" : ""))))),
+          rollenName(p.role) + (p.id === g.diebId ? " (war Dieb)" : "") + (partnerVon(g, p.id) ? " (verliebt)" : "") + (p.id === g.hauptmann ? " (Hauptmann)" : ""))))),
         ...stimmenListe(),
         absatz("Mischt die Karten neu, bevor ihr weiterspielt.", "leise"),
         knopf("Neue Runde", () => befehl("neueRunde"))];
@@ -1607,11 +1696,28 @@ function hauptmannWahl() {
     knopf("Wahl bestätigen", () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !ui.pick })];
 }
 
-function erbeAktion() {
+// Für Tote, die noch einen Lebenden wählen (Schuss des Jägers, Nachfolge des Hauptmanns).
+function letzteWahl(frage, bestaetigen) {
   if (meineAktion()?.done) return [absatz("Deine Wahl ist getroffen.")];
-  return [h("h2", {}, "Wer wird dein Nachfolger?"),
+  return [h("h2", {}, frage),
     spielerWahl(lebende(S.game), ui.pick, (id) => { ui.pick = id; render(); }),
-    knopf("Nachfolger bestimmen", () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !ui.pick })];
+    knopf(bestaetigen, () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !ui.pick })];
+}
+
+// Blinde Wahl, die Rolle kommt erst nach dem Tipp und nur für die getippte Karte ins Dokument.
+function diebAktion() {
+  const pick = meineAktion()?.pick;
+  const gewaehlt = diebWahlGueltig(pick);
+  const rolle = gewaehlt ? rollenName(diebKarte(S.game, pick)) : null;
+  const tippe = (nr) => { if (!diebWahlGueltig(meineAktion()?.pick)) schreibeAktion({ pick: nr, done: false }); };
+  return [absatz("Halte dein Handy so, dass niemand mitlesen kann.", "leise"),
+    h("h2", {}, gewaehlt ? "Deine neue Karte" : "Welche Karte nimmst du?"),
+    gewaehlt ? null : absatz("Tipp eine der beiden verdeckten Karten an. Deine Wahl ist endgültig."),
+    h("div", { class: "karten" }, ["0", "1"].map((nr) => (nr === pick ? h("div", { class: "karte offen" }, rolle)
+      : h("button", { type: "button", class: "karte", disabled: gewaehlt, "data-key": "karte " + nr, onclick: () => tippe(nr),
+        "aria-label": nr === "0" ? "Linke verdeckte Karte" : "Rechte verdeckte Karte" }, h("span", { class: "motiv" }))))),
+    gewaehlt ? h("p", { class: "ergebnis" }, `Du bist jetzt ${rolle}.`) : null,
+    gewaehlt ? knopf("Fertig", () => schreibeAktion({ done: true }), { aus: Boolean(meineAktion()?.done) }) : null];
 }
 
 function amorAktion() {
@@ -1643,9 +1749,10 @@ function stimmAktion() {
   if (meineAktion()?.done) return [absatz("Deine Stimme ist abgegeben."), fertigText()];
   const tippe = (id) => { ui.pick = id; render(); };
   const liste = spielerWahl(lebende(S.game), ui.pick, tippe);
-  liste.append(wahl("none", "Enthaltung", ui.pick === "none", () => tippe("none")));
-  return [absatz("Wen soll das Dorf hinrichten? Wähle verdeckt."), liste,
-    knopf("Stimme abgeben", () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !ui.pick }), fertigText()];
+  // Enthaltungen gibt es nicht, jeder muss einen lebenden Spieler wählen.
+  const gewaehlt = lebende(S.game).some((p) => p.id === ui.pick);
+  return [absatz("Wen soll das Dorf hinrichten? Wähle verdeckt. Jeder muss abstimmen."), liste,
+    knopf("Stimme abgeben", () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !gewaehlt }), fertigText()];
 }
 
 // ===== Menü =====
