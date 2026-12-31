@@ -225,8 +225,18 @@ function schrittFertig(game, actions) {
     .every((p) => gueltigeAktion(game, actions, p.id)?.done);
 }
 
+// Kennung des laufenden Aufrufs, null heisst, es muss niemand auf die Erzählerstimme warten.
+function wachKennung(game) {
+  if (!mitErzaehler(game) || !["amor", "night"].includes(game.phase)) return null;
+  return [game.gameId, game.round, game.phase === "amor" ? "amor" : nachtSchritt(game)].join("/");
+}
+
+// Erst nach dem Aufruf setzt der Gastgeber game.wach, vorher sehen alle nur den ruhigen Schirm.
+const istWach = (game) => wachKennung(game) === null || game.wach === wachKennung(game);
+
 // Nur bei Amors Wahl und in der Nacht mit Erzähler eingeschränkt, sonst gelten die Regeln der jeweiligen Phase.
 function istDran(game, id) {
+  if (!istWach(game)) return false;
   if (game.phase === "amor") return lebende(game).some((p) => p.id === id && p.role === "amor");
   if (game.phase !== "night" || !mitErzaehler(game)) return true;
   return lebende(game).some((p) => p.id === id && p.role === NACHT_ROLLEN[nachtSchritt(game)]);
@@ -291,6 +301,7 @@ function ansagen(alt, neu) {
   const liste = [];
   const sag = (text) => liste.push({ text });
   const pause = (pauseMs) => liste.push({ pauseMs });
+  const rufe = (text) => liste.push({ text, wach: wachKennung(neu) }); // danach erscheint der Aktionsbildschirm
   const wer = (id) => neu.roster.find((p) => p.id === id);
   const vorher = alt.phase === "night" ? nachtSchritt(alt) : null;
   const jetzt = neu.phase === "night" ? nachtSchritt(neu) : null;
@@ -299,13 +310,13 @@ function ansagen(alt, neu) {
   const sagLiebestod = () => deaths.filter(ausLiebe).forEach((id) => sag(`${wer(id).name} ist aus Liebeskummer gestorben.`));
 
   if (neu.phase === "wahl" && alt.phase !== "wahl") {
-    sag("Wählt jetzt euren Hauptmann. Seine Stimme zählt bei Abstimmungen doppelt.");
+    sag("Wählt jetzt euren Hauptmann. Seine Stimme entscheidet bei Gleichstand.");
   }
   if (neu.phase === "gewaehlt" && alt.phase !== "gewaehlt") sag(`${wer(neu.hauptmann).name} ist euer Hauptmann.`);
   if (neu.phase === "amor" && alt.phase !== "amor") {
     sag("Es wird Nacht. Alle schließen die Augen.");
     pause(3000);
-    sag("Amor erwacht und wählt zwei Verliebte.");
+    rufe("Amor erwacht und wählt zwei Verliebte.");
   }
   if (alt.phase === "amor" && neu.phase === "verliebt") {
     sag("Amor schläft wieder ein.");
@@ -320,7 +331,7 @@ function ansagen(alt, neu) {
     sag(ANSAGE_ENDE[vorher]);
     pause(2000);
   }
-  if (jetzt && vorher !== jetzt) sag(ANSAGE_BEGINN[jetzt]);
+  if (jetzt && vorher !== jetzt) rufe(ANSAGE_BEGINN[jetzt]);
   if (vorher && !jetzt) {
     const namen = deaths.filter((id) => !ausLiebe(id)).map((id) => wer(id).name);
     sag("Es wird Tag. Alle öffnen die Augen.");
@@ -332,6 +343,7 @@ function ansagen(alt, neu) {
   if (alt.phase === "day" && neu.phase === "vote") sag("Die Abstimmung beginnt.");
   if (alt.phase === "vote" && neu.phase !== "vote") {
     const opfer = wer(deaths[0]);
+    if (neu.report?.stich) sag("Gleichstand. Die Stimme des Hauptmanns hat entschieden.");
     if (opfer) sag(`Das Dorf hat ${opfer.name} verurteilt. ${opfer.name} war ${ROLLEN[opfer.role]}.`);
     else sag(neu.report?.tie ? "Gleichstand. Niemand stirbt." : "Niemand wurde verurteilt.");
     sagLiebestod();
@@ -351,7 +363,12 @@ function sieger(game) {
   const woelfe = leben.filter((p) => p.role === "wolf").length;
   if (leben.length === 2 && woelfe === 1 && partnerVon(game, leben[0].id) === leben[1].id) return "liebe";
   if (woelfe === 0) return "dorf";
-  return woelfe >= leben.length - woelfe ? "wolf" : null;
+  const andere = leben.length - woelfe;
+  if (woelfe !== andere) return woelfe > andere ? "wolf" : null;
+  // Gleich viele, dann kommt es auf die Stichstimme des Hauptmanns an.
+  if (!mitHauptmann(game) || !game.hauptmann) return "wolf";
+  // Lebt der Hauptmann nicht mehr, steht die Nachfolge noch aus und es gibt noch keinen Sieg.
+  return leben.find((p) => p.id === game.hauptmann)?.role === "wolf" ? "wolf" : null;
 }
 
 // Trägt Tote ein (samt Liebestod) und bestimmt die Folgephase (Sieg, sonst Erbe des Hauptmanns, sonst next).
@@ -401,10 +418,12 @@ function nextState(game, actions) {
   if (game.phase === "erbe") {
     const a = aktion(game.erbe.id);
     if (!a?.done || !lebt(a.pick)) return null;
-    return {
+    const neu = {
       ...game, phase: game.erbe.next, step: game.step + 1, hauptmann: a.pick, erbe: null,
       report: { ...game.report, nachfolger: a.pick },
     };
+    const winner = sieger(neu);
+    return winner ? { ...neu, phase: "end", winner } : neu;
   }
 
   if (game.phase === "amor") {
@@ -447,11 +466,12 @@ function nextState(game, actions) {
 
   if (game.phase === "vote") {
     if (!alle) return null;
-    const { votes, spitze } = auszaehlen(game, actions, (id) => (id === game.hauptmann ? 2 : 1));
+    const { votes, spitze: erste } = auszaehlen(game, actions, () => 1);
+    // Nur bei Gleichstand zählt die Stimme des Hauptmanns in einer zweiten Auszählung doppelt.
+    const spitze = erste.length > 1 ? auszaehlen(game, actions, (id) => (id === game.hauptmann ? 2 : 1)).spitze : erste;
     const tote = spitze.length === 1 ? [{ id: spitze[0], cause: "vote" }] : [];
     return aufloesen(game, tote, "verdict", {
-      // Der Hauptmann dieser Abstimmung, ein Nachfolger soll im Urteil nicht als doppelt gelten.
-      report: { votes, tie: spitze.length > 1, hauptmann: game.hauptmann || null },
+      report: { votes, tie: spitze.length > 1, stich: erste.length > 1 && spitze.length === 1 },
     });
   }
 
@@ -470,7 +490,7 @@ function lobbyZustand(vorher) {
     gameId: "g" + (nr + 1), step: (vorher?.step || 0) + 1, phase: "lobby", round: 0,
     roster: [], dead: {}, healUsed: false, poisonUsed: false, report: null, lovers: [], winner: null,
     erzaehler: vorher?.erzaehler !== false, nightStep: null,
-    hauptmannAn: vorher?.hauptmannAn !== false, hauptmann: null, erbe: null,
+    hauptmannAn: vorher?.hauptmannAn !== false, hauptmann: null, erbe: null, wach: null,
   };
 }
 
@@ -712,10 +732,39 @@ function hostVerarbeite(op) {
     if (neu.step !== davor.step) S.actions = {};
     erzaehle(davor, neu);
   }
+  hostVerteilen(alt);
+  // Spricht die Stimme, gibt das Ende des Aufrufs frei. Die Frist ist dann nur
+  // ein weites Netz, damit der Bildschirm nie vor dem Aufruf erscheint.
+  wachPlanen(stimmeFrei && kannSprechen() ? 30000 : 12000);
+}
+
+function hostVerteilen(alt) {
   hostSichern();
   const state = { game: S.game, players: S.players, actions: S.actions };
   for (const c of leitungen.values()) sendeAn(c, { t: "state", state });
   nachWechsel(alt);
+}
+
+// ----- Aktionsbildschirm erst nach dem Aufruf freigeben -----
+
+let wachTimer = null;
+let wachFuer = null;         // Kennung, für die das Sicherheitsnetz schon gespannt ist
+
+function wachSetzen(kennung) {
+  if (!raum?.host || !S.game || wachKennung(S.game) !== kennung || istWach(S.game)) return;
+  clearTimeout(wachTimer);
+  const alt = S.game;
+  S.game = { ...alt, wach: kennung };
+  hostVerteilen(alt);
+}
+
+// Sicherheitsnetz, falls die Stimme fehlt oder nie fertig wird.
+function wachPlanen(ms) {
+  const kennung = S.game ? wachKennung(S.game) : null;
+  if (kennung === wachFuer) return;
+  clearTimeout(wachTimer);
+  wachFuer = kennung;
+  if (kennung && !istWach(S.game)) wachTimer = setTimeout(() => wachSetzen(kennung), ms);
 }
 
 function hostSichern() {
@@ -774,7 +823,7 @@ function hostPeer() {
 // ===== Erzählerstimme, nur das Handy des Gastgebers spricht =====
 
 let stimmeFrei = false;      // in dieser Seitensitzung durch einen Tipp freigeschaltet
-let schlange = [];           // Einträge { text } oder { pauseMs }
+let schlange = [];           // Einträge { text, wach } oder { pauseMs }
 let spricht = false;
 let eintragNr = 0;           // macht verspätete Ereignisse alter Einträge wirkungslos
 let eintragTimer = null;
@@ -804,7 +853,11 @@ function naechsterEintrag() {
   const eintrag = schlange.shift();
   spricht = Boolean(eintrag);
   if (!eintrag) return;
-  const weiter = () => { if (nr === eintragNr) naechsterEintrag(); };
+  const weiter = () => {
+    if (nr !== eintragNr) return;
+    naechsterEintrag();
+    if (eintrag.wach) wachSetzen(eintrag.wach);
+  };
   if (eintrag.pauseMs) {
     eintragTimer = setTimeout(weiter, eintrag.pauseMs);
     return;
@@ -989,6 +1042,9 @@ function raumStarten(code, host, neu) {
       S.players = stand.players;
       S.actions = stand.actions;
       S.da = true;
+      // Ältere Spielstände kennen wach nicht, dort war der Bildschirm schon offen.
+      if (S.game.wach === undefined) S.game.wach = wachKennung(S.game);
+      wachPlanen(3000);
     } else {
       raum.neu = true;
     }
@@ -1028,6 +1084,7 @@ function raumVerlassen(text) {
   leitungen.clear();
   offen = { player: null, action: null };
   Object.assign(S, { da: false, game: null, players: {}, actions: {} });
+  wachPlanen(0); // ohne Spiel wird nur die alte Frist gelöscht
   ui = neueUi();
   rolleSichtbar = false;
   if ($("menue").open) $("menue").close();
@@ -1143,7 +1200,7 @@ function render() {
     $("ansicht").querySelector(`[data-key="${CSS.escape(fokus)}"]`)?.focus({ preventScroll: true });
   }
 
-  const schritt = g.gameId + "/" + g.step + "/" + (g.nightStep || "");
+  const schritt = g.gameId + "/" + g.step + "/" + (g.nightStep || "") + "/" + istWach(g);
   if (letzterSchritt !== null && letzterSchritt !== schritt) window.scrollTo(0, 0);
   letzterSchritt = schritt;
 }
@@ -1301,8 +1358,8 @@ function hauptmannTeil() {
     h("h2", {}, "Hauptmann"),
     raum.host ? wahl("hauptmann", "Hauptmann im Spiel", an,
       () => hostVerarbeite({ t: "cmd", id: S.uid, cmd: "hauptmann", an: !an })) : null,
-    absatz(an ? "Der Hauptmann ist an. Ihr wählt ihn vor der ersten Nacht, seine Stimme zählt bei Abstimmungen doppelt."
-      : "Der Hauptmann ist aus. Bei Abstimmungen zählt jede Stimme gleich."),
+    absatz(an ? "Der Hauptmann ist an. Ihr wählt ihn vor der ersten Nacht, seine Stimme entscheidet bei Gleichstand."
+      : "Der Hauptmann ist aus. Bei Gleichstand stirbt niemand."),
   ];
 }
 
@@ -1373,14 +1430,15 @@ function toteListe() {
 function stimmenListe(wort = "gegen ") {
   const votes = S.game.report?.votes;
   if (!votes) return [];
-  const doppelt = (id) => (id === S.game.report.hauptmann ? " (zählt doppelt)" : "");
   return [
     h("h2", {}, "Die Stimmen"),
     h("ul", { class: "liste" }, S.game.roster.filter((p) => Object.hasOwn(votes, p.id)).map((p) =>
       h("li", {}, h("span", {}, sauber(p.name)),
-        h("span", {}, votes[p.id] === "none" ? "Enthaltung" : wort + nameVon(votes[p.id]) + doppelt(p.id))))),
+        h("span", {}, votes[p.id] === "none" ? "Enthaltung" : wort + nameVon(votes[p.id]))))),
   ];
 }
+
+const stichText = () => (S.game.report?.stich ? absatz("Gleichstand. Die Stimme des Hauptmanns hat entschieden.") : null);
 
 function nachfolgerText() {
   const id = S.game.report?.nachfolger;
@@ -1399,7 +1457,7 @@ function ansichtSpiel(phase) {
 
   switch (phase) {
     case "wahl":
-      return [h("h1", {}, "Hauptmannwahl"), hinweis, absatz("Wählt euren Hauptmann. Seine Stimme zählt bei Abstimmungen doppelt."),
+      return [h("h1", {}, "Hauptmannwahl"), hinweis, absatz("Wählt euren Hauptmann. Seine Stimme entscheidet bei Gleichstand."),
         ...(lebtIch ? hauptmannWahl() : []), gewaehltText()];
 
     case "gewaehlt": {
@@ -1414,7 +1472,7 @@ function ansichtSpiel(phase) {
     case "erbe":
       return [h("h1", {}, g.erbe.next === "day" ? "Tag " + g.round : "Urteil"), hinweis,
         g.erbe.next === "day" ? absatz("Das ist in der Nacht passiert.") : null,
-        toteListe(),
+        stichText(), toteListe(),
         absatz(`${nameVon(g.erbe.id)} war Hauptmann und bestimmt seinen Nachfolger.`),
         ...(g.erbe.id === S.uid ? erbeAktion() : []),
         ...stimmenListe()];
@@ -1438,13 +1496,13 @@ function ansichtSpiel(phase) {
 
     case "vote":
       return [h("h1", {}, "Abstimmung"), hinweis,
-        g.hauptmann ? absatz(`${nameVon(g.hauptmann)} ist Hauptmann, seine Stimme zählt doppelt.`) : null,
+        g.hauptmann ? absatz(`${nameVon(g.hauptmann)} ist Hauptmann, seine Stimme entscheidet bei Gleichstand.`) : null,
         ...(lebtIch ? stimmAktion() : [absatz("Die Lebenden stimmen verdeckt ab."), fertigText()])];
 
     case "verdict": {
       const { n, noetig } = standText();
       return [h("h1", {}, "Urteil"), hinweis,
-        g.report?.tie ? absatz("Es gab einen Gleichstand.") : null,
+        g.report?.tie ? absatz("Es gab einen Gleichstand.") : null, stichText(),
         toteListe(), nachfolgerText(), ...stimmenListe(),
         ...bereitKnopf(lebtIch, "Nacht beginnen", `${n} bereit, ${noetig} werden gebraucht`)];
     }
@@ -1452,7 +1510,7 @@ function ansichtSpiel(phase) {
     default:
       return [h("h1", {}, g.winner === "liebe" ? "Die Verliebten haben gewonnen."
         : g.winner === "wolf" ? "Die Werwölfe gewinnen" : "Das Dorf gewinnt"),
-        toteListe(),
+        stichText(), toteListe(),
         h("h2", {}, "Alle Rollen"),
         h("ul", { class: "liste" }, g.roster.map((p) => h("li", {}, h("span", {}, sauber(p.name)), h("span", {},
           rollenName(p.role) + (partnerVon(g, p.id) ? " (verliebt)" : "") + (p.id === g.hauptmann ? " (Hauptmann)" : ""))))),
