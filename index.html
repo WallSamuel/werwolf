@@ -1,0 +1,1307 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Werwolf ohne Spielleiter</title>
+<meta name="description" content="Werwolf am Tisch ohne Spielleiter. Jeder spielt am eigenen Handy, die App führt durch Nacht, Tag und Abstimmung.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" id="farbe" content="#14212c">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;500;700&family=Grenze+Gotisch:wght@500;700&display=swap">
+<style>
+:root {
+  color-scheme: dark;
+  --grund: #14212c;
+  --flaeche: #20323f;
+  --rand: #57707f;
+  --text: #efe6d3;
+  --leise: #b4c0c2;
+  --licht: #e8a04a;
+  --blut: #e58574;
+  --auf-licht: #22160a;
+  --schrift-titel: "Grenze Gotisch", "Palatino Linotype", Georgia, serif;
+  --schrift-text: "Alegreya Sans", "Gill Sans", "Trebuchet MS", sans-serif;
+}
+body.tag {
+  --grund: #4a3327;
+  --flaeche: #624636;
+  --rand: #a98468;
+  --text: #fbf0dc;
+  --leise: #e2cbb2;
+  --licht: #f3b760;
+  --blut: #ffb3a2;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+html { background: var(--grund); }
+body {
+  background: var(--grund);
+  color: var(--text);
+  font: 500 18px/1.45 var(--schrift-text);
+  overflow-x: hidden;
+  transition: background-color .6s;
+}
+[hidden] { display: none !important; }
+.seite { max-width: 460px; min-height: 100%; margin: 0 auto; padding: 0 16px 40px; }
+h1, h2 { font-family: var(--schrift-titel); margin: 0; line-height: 1.05; text-wrap: balance; }
+h1 { font-size: 46px; font-weight: 700; }
+h2 { font-size: 27px; font-weight: 500; }
+p { margin: 0; overflow-wrap: anywhere; }
+.leise { color: var(--leise); }
+
+/* Kopfzeile */
+.kopf { display: flex; align-items: center; gap: 8px; padding: 8px 0; min-height: 64px; }
+.kopf .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.kopf button { width: auto; font-size: 16px; padding: 8px 12px; }
+
+/* Das Dorf, jedes Haus ist ein Mitspieler, Licht im Fenster heisst lebendig */
+.dorf {
+  list-style: none; display: flex; flex-wrap: wrap; justify-content: center;
+  margin: 0 0 24px; padding: 8px 0 10px; border-bottom: 2px solid var(--rand);
+}
+.dorf li { flex: 0 0 16.6%; min-width: 56px; text-align: center; font-size: 14px; line-height: 1.2; padding: 0 2px; }
+.dorf .wer { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dorf .status { display: block; color: var(--leise); }
+.haus {
+  display: block; position: relative; width: 38px; height: 44px; margin: 0 auto 4px;
+  background: var(--rand); clip-path: polygon(50% 0, 100% 40%, 100% 100%, 0 100%, 0 40%);
+}
+.haus::after {
+  content: ""; position: absolute; left: 12px; top: 21px; width: 14px; height: 14px;
+  background: var(--licht); transition: background-color .8s;
+}
+.tot .haus { background: var(--flaeche); }
+.tot .haus::after { background: var(--grund); }
+.tot .wer { text-decoration: line-through; color: var(--leise); }
+
+/* Inhalt */
+.stapel { display: flex; flex-direction: column; gap: 14px; }
+.liste { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.liste li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--flaeche); }
+.liste li > * { min-width: 0; overflow-wrap: anywhere; }
+.liste li > :last-child { text-align: right; color: var(--leise); }
+.auswahl { display: flex; flex-direction: column; gap: 8px; }
+.meldung { background: var(--flaeche); border: 2px solid var(--blut); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; }
+.ergebnis { background: var(--flaeche); border-radius: 6px; padding: 16px; font-size: 21px; font-weight: 700; overflow-wrap: anywhere; }
+
+/* Verbindung und Einladung */
+.netz { position: sticky; top: 0; z-index: 2; background: var(--blut); color: var(--auf-licht); font-size: 15px; font-weight: 700; line-height: 1.25; text-align: center; padding: 6px 12px; }
+.code { font-size: 64px; font-weight: 700; line-height: 1; letter-spacing: .14em; margin-right: -.14em; text-align: center; color: var(--licht); }
+.qr { width: 220px; margin: 0 auto; background: #fff; border-radius: 6px; overflow: hidden; }
+.qr svg { display: block; width: 100%; height: auto; }
+.link { user-select: all; -webkit-user-select: all; font-size: 16px; text-align: center; color: var(--leise); }
+#code-feld { text-transform: uppercase; letter-spacing: .2em; }
+#code-feld::placeholder { letter-spacing: normal; text-transform: none; }
+
+button, input {
+  font: 700 19px/1.25 var(--schrift-text); color: var(--text);
+  width: 100%; min-height: 50px; padding: 11px 16px; border-radius: 6px;
+  border: 2px solid var(--rand); background: var(--flaeche);
+}
+button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button:active:not(:disabled) { transform: translateY(1px); }
+button.wichtig { background: var(--licht); border-color: var(--licht); color: var(--auf-licht); min-height: 58px; }
+button:disabled { background: transparent; border-style: dashed; border-color: var(--rand); color: var(--leise); cursor: default; }
+button.wahl { text-align: left; display: flex; justify-content: space-between; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+button.wahl::after { content: ""; flex: none; width: 18px; height: 18px; border: 2px solid var(--rand); border-radius: 50%; }
+button.wahl[aria-pressed="true"] { border-color: var(--licht); box-shadow: inset 6px 0 0 var(--licht); padding-left: 22px; }
+button.wahl[aria-pressed="true"]::after { background: var(--licht); border-color: var(--licht); }
+input { font-weight: 500; background: var(--grund); }
+input::placeholder { color: var(--leise); opacity: 1; }
+label { font-weight: 700; }
+:focus-visible { outline: 3px solid var(--licht); outline-offset: 3px; }
+
+dialog { background: var(--grund); color: var(--text); border: 2px solid var(--rand); border-radius: 8px; padding: 20px; width: calc(100% - 32px); max-width: 420px; }
+dialog::backdrop { background: rgb(0 0 0 / .65); }
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="netz" class="netz" role="status" hidden></div>
+<div class="seite">
+  <header class="kopf">
+    <span class="name" id="mein-name">Werwolf</span>
+    <button type="button" id="rolle-knopf" hidden>Meine Rolle zeigen</button>
+    <button type="button" id="menue-knopf" hidden>Menü</button>
+  </header>
+  <div id="meldung" class="meldung" role="alert" hidden></div>
+  <ul id="dorf" class="dorf" aria-label="Mitspieler" hidden></ul>
+  <main>
+    <form id="start" class="stapel" novalidate hidden>
+      <h1>Werwolf</h1>
+      <p>Ihr verteilt die Karten am Tisch, die App übernimmt den Spielleiter.</p>
+      <label for="start-name">Dein Name</label>
+      <input id="start-name" name="spielername" maxlength="14" autocomplete="off">
+      <div id="eroeffnen-teil" class="stapel">
+        <button class="wichtig" type="button" id="eroeffnen-knopf">Raum eröffnen</button>
+        <p class="leise">Einer eröffnet den Raum, alle anderen treten bei.</p>
+      </div>
+      <label for="code-feld">Raumcode</label>
+      <input id="code-feld" name="raumcode" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="4 Buchstaben">
+      <button class="wichtig" type="submit">Raum beitreten</button>
+    </form>
+    <form id="beitritt" class="stapel" hidden>
+      <h1>Werwolf</h1>
+      <p>Ihr verteilt die Karten am Tisch, die App übernimmt den Spielleiter.</p>
+      <label for="name-feld">Dein Name</label>
+      <input id="name-feld" name="spielername" maxlength="14" autocomplete="off" required>
+      <button class="wichtig" type="submit">Mitspielen</button>
+    </form>
+    <div id="ansicht" class="stapel"></div>
+  </main>
+</div>
+<dialog id="menue" aria-label="Menü"><div id="menue-inhalt" class="stapel"></div></dialog>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+"use strict";
+
+// ===== Spielregeln (reine Funktionen, ohne DOM und ohne Netzwerk) =====
+
+const ROLLEN = {
+  wolf: "Werwolf",
+  dorf: "Dorfbewohner",
+  seherin: "Seherin",
+  hexe: "Hexe",
+  jaeger: "Jäger",
+};
+
+const rolleGueltig = (rolle) => typeof rolle === "string" && Object.hasOwn(ROLLEN, rolle);
+
+function lebende(game) {
+  return game.roster.filter((p) => !Object.hasOwn(game.dead || {}, p.id));
+}
+
+function gueltigeAktion(game, actions, id) {
+  const a = actions[id];
+  return a && a.gameId === game.gameId && a.step === game.step ? a : null;
+}
+
+// Liefert das gemeinsame Opfer, wenn alle lebenden Wölfe dasselbe gewählt haben, sonst null.
+function wolfsOpfer(game, actions) {
+  const leben = lebende(game);
+  const picks = leben
+    .filter((p) => p.role === "wolf")
+    .map((p) => gueltigeAktion(game, actions, p.id)?.pick);
+  const ziel = leben.find((p) => p.id === picks[0] && p.role !== "wolf");
+  return ziel && picks.every((x) => x === ziel.id) ? ziel.id : null;
+}
+
+function woelfeFertig(game, actions) {
+  return wolfsOpfer(game, actions) !== null && lebende(game)
+    .filter((p) => p.role === "wolf")
+    .every((p) => gueltigeAktion(game, actions, p.id)?.done);
+}
+
+function sieger(game) {
+  const leben = lebende(game);
+  const woelfe = leben.filter((p) => p.role === "wolf").length;
+  if (woelfe === 0) return "dorf";
+  return woelfe >= leben.length - woelfe ? "wolf" : null;
+}
+
+// Trägt Tote ein und bestimmt die Folgephase (Jäger, dann Sieg, dann next).
+function aufloesen(game, tote, next, patch) {
+  const dead = { ...game.dead };
+  for (const t of tote) dead[t.id] = { round: game.round, cause: t.cause };
+  const neu = { ...game, ...patch, dead, hunter: null, step: game.step + 1 };
+  const jaeger = game.roster.find((p) => p.role === "jaeger" && tote.some((t) => t.id === p.id));
+  if (jaeger && lebende(neu).length > 0) {
+    return { ...neu, phase: "hunter", hunter: { id: jaeger.id, next } };
+  }
+  const winner = sieger(neu);
+  return winner ? { ...neu, phase: "end", winner } : { ...neu, phase: next };
+}
+
+function nextState(game, actions) {
+  if (!game || !Array.isArray(game.roster) || game.roster.length === 0) return null;
+  const leben = lebende(game);
+  const lebt = (id) => leben.some((p) => p.id === id);
+  const aktion = (id) => gueltigeAktion(game, actions, id);
+  const fertig = leben.filter((p) => aktion(p.id)?.done).length;
+  const alle = fertig === leben.length;
+  const mehrheit = fertig * 2 > leben.length;
+
+  if (game.phase === "night") {
+    if (!alle || !woelfeFertig(game, actions)) return null;
+    const opfer = wolfsOpfer(game, actions);
+    const hexe = leben.find((p) => p.role === "hexe");
+    const trank = hexe ? aktion(hexe.id) : null;
+    const heilt = Boolean(trank?.heal) && !game.healUsed;
+    const gift = trank?.poison && !game.poisonUsed && lebt(trank.poison) ? trank.poison : null;
+    const tote = [];
+    if (!heilt) tote.push({ id: opfer, cause: "wolf" });
+    if (gift && !tote.some((t) => t.id === gift)) tote.push({ id: gift, cause: "poison" });
+    return aufloesen(game, tote, "day", {
+      healUsed: Boolean(game.healUsed) || heilt,
+      poisonUsed: Boolean(game.poisonUsed) || Boolean(gift),
+      report: { deaths: tote.map((t) => t.id), votes: null, tie: false },
+    });
+  }
+
+  if (game.phase === "hunter") {
+    const schuss = aktion(game.hunter.id);
+    if (!schuss?.done || !lebt(schuss.pick)) return null;
+    const deaths = [...game.report.deaths, schuss.pick];
+    return aufloesen(game, [{ id: schuss.pick, cause: "hunter" }], game.hunter.next, {
+      report: { ...game.report, deaths },
+    });
+  }
+
+  if (game.phase === "day") {
+    return mehrheit ? { ...game, phase: "vote", step: game.step + 1 } : null;
+  }
+
+  if (game.phase === "vote") {
+    if (!alle) return null;
+    const votes = {};
+    const zaehler = new Map();
+    for (const p of leben) {
+      const pick = aktion(p.id).pick;
+      votes[p.id] = lebt(pick) ? pick : "none";
+      if (votes[p.id] !== "none") zaehler.set(pick, (zaehler.get(pick) || 0) + 1);
+    }
+    const max = Math.max(0, ...zaehler.values());
+    const spitze = [...zaehler.keys()].filter((id) => zaehler.get(id) === max);
+    const tote = spitze.length === 1 ? [{ id: spitze[0], cause: "vote" }] : [];
+    return aufloesen(game, tote, "verdict", {
+      report: { deaths: tote.map((t) => t.id), votes, tie: spitze.length > 1 },
+    });
+  }
+
+  if (game.phase === "verdict") {
+    return mehrheit
+      ? { ...game, phase: "night", round: game.round + 1, step: game.step + 1, report: null }
+      : null;
+  }
+  return null;
+}
+
+// Die neue gameId folgt fest aus der alten, damit gleichzeitige Klicks dasselbe Ergebnis schreiben.
+function lobbyZustand(vorher) {
+  const nr = Number(String(vorher?.gameId || "g0").slice(1)) || 0;
+  return {
+    gameId: "g" + (nr + 1), step: (vorher?.step || 0) + 1, phase: "lobby", round: 0,
+    roster: [], dead: {}, healUsed: false, poisonUsed: false, report: null, hunter: null, winner: null,
+  };
+}
+
+function startZustand(game, spieler) {
+  const roster = spieler
+    .map((p) => ({ id: p.id, name: p.name, role: p.role }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { ...lobbyZustand(null), gameId: game.gameId, step: game.step + 1, phase: "night", round: 1, roster };
+}
+
+// Liefert den Grund, warum noch nicht gestartet werden kann, oder null.
+function startHindernis(spieler) {
+  const zahl = (r) => spieler.filter((p) => p.role === r).length;
+  if (spieler.length < 4) return "Es müssen mindestens 4 Leute mitspielen.";
+  if (spieler.some((p) => !rolleGueltig(p.role))) return "Es fehlen noch Rollen.";
+  if (zahl("wolf") < 1) return "Es muss mindestens ein Werwolf dabei sein.";
+  if (zahl("wolf") * 2 >= spieler.length) return "Es sind zu viele Werwölfe dabei.";
+  if (["seherin", "hexe", "jaeger"].some((r) => zahl(r) > 1)) {
+    return "Seherin, Hexe und Jäger darf es nur einmal geben. Prüft bitte eure Karten.";
+  }
+  return null;
+}
+
+// ===== Zustand im Client =====
+
+const S = {
+  uid: null,
+  da: false,            // da heisst, es liegt ein Spielstand vor
+  game: null, players: {}, actions: {},
+};
+
+const PRAEFIX = "werwolf-raum-";
+const BUCHSTABEN = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+const PHASEN = ["lobby", "night", "hunter", "day", "vote", "verdict", "end"];
+const MAX_SPIELER = 20;
+
+let raum = null;             // { code, host, neu, unerreichbar }
+let peer = null;
+let conn = null;             // Mitspieler, die Verbindung zum Gastgeber
+let connSeit = 0;
+let letzterEmpfang = 0;
+let bereit = false;          // Mitspieler, Zustand seit dem letzten Verbinden erhalten
+let fehlversuche = 0;
+let wartezeit = null;
+const leitungen = new Map(); // Gastgeber, Spieler-ID zu Verbindung
+
+// Eigene Änderungen, die der Gastgeber noch nicht bestätigt hat.
+let offen = { player: null, action: null };
+
+// Lokale Bedienung, wird bei jedem Phasenwechsel verworfen.
+let ui = neueUi();
+function neueUi() {
+  return { pick: null, heal: false, poison: null };
+}
+let rolleAendern = false;
+let rolleSichtbar = false;
+let rolleTimer = null;
+let einladungOffen = true;
+let kopiert = false;
+
+const $ = (id) => document.getElementById(id);
+
+// Baut ein Element, Text landet immer als Textknoten.
+function h(tag, attrs, ...kinder) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "onclick") el.addEventListener("click", v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...kinder.flat().filter((x) => x !== null && x !== undefined && x !== false));
+  return el;
+}
+
+const sauber = (name) => String(name ?? "").trim().slice(0, 14) || "Ohne Namen";
+
+function zeigeMeldung(text) {
+  $("meldung").textContent = text || "";
+  $("meldung").hidden = !text;
+}
+
+function kurzeMeldung(text) {
+  zeigeMeldung(text);
+  setTimeout(() => { if ($("meldung").textContent === text) zeigeMeldung(""); }, 5000);
+}
+
+function lobbySpieler() {
+  if (!S.game) return [];
+  return Object.entries(S.players)
+    .filter(([, p]) => p.gameId === S.game.gameId)
+    .map(([id, p]) => ({ id, name: sauber(p.name), role: rolleGueltig(p.role) ? p.role : null }))
+    .sort((a, b) => a.name.localeCompare(b.name, "de"));
+}
+
+const spielerIn = (id) => S.game?.roster?.find((p) => p.id === id) || null;
+const nameVon = (id) => sauber(spielerIn(id)?.name);
+const rollenName = (rolle) => (rolleGueltig(rolle) ? ROLLEN[rolle] : "unbekannt");
+
+const meineAktion = () => gueltigeAktion(S.game, S.actions, S.uid);
+
+const istObjekt = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
+const idGueltig = (id) => typeof id === "string" && /^s-[a-z0-9]{10}$/.test(id);
+const codeGueltig = (code) => typeof code === "string" && /^[A-HJ-NP-Z]{4}$/.test(code);
+
+function zufall(zeichen, laenge) {
+  return Array.from(crypto.getRandomValues(new Uint32Array(laenge)), (z) => zeichen[z % zeichen.length]).join("");
+}
+const neuerCode = () => zufall(BUCHSTABEN, 4);
+const neueMarke = () => zufall("abcdefghijklmnopqrstuvwxyz0123456789", 10);
+
+// localStorage kann gesperrt sein, dann bleibt alles nur bis zum Neuladen erhalten.
+const ablage = {
+  lies(name) {
+    try { return JSON.parse(localStorage.getItem("werwolf-" + name)); } catch { return null; }
+  },
+  setze(name, wert) {
+    try { localStorage.setItem("werwolf-" + name, JSON.stringify(wert)); } catch { /* egal */ }
+  },
+  weg(name) {
+    try { localStorage.removeItem("werwolf-" + name); } catch { /* egal */ }
+  },
+};
+
+function zustandGueltig(z) {
+  const g = z?.game;
+  return istObjekt(z) && istObjekt(g) && istObjekt(z.players) && istObjekt(z.actions)
+    && typeof g.gameId === "string" && Number.isInteger(g.step) && PHASEN.includes(g.phase)
+    && Array.isArray(g.roster) && g.roster.length <= MAX_SPIELER
+    && g.roster.every((p) => istObjekt(p) && typeof p.id === "string")
+    && istObjekt(g.dead) && (g.report === null || (istObjekt(g.report) && Array.isArray(g.report.deaths)))
+    && Object.values(z.players).every(istObjekt) && Object.values(z.actions).every(istObjekt);
+}
+
+// ===== Gastgeber, nur hier liegt der gültige Spielstand =====
+
+function einmaligerName(name, id) {
+  const basis = sauber(name);
+  const belegt = Object.entries(S.players).filter(([k]) => k !== id).map(([, p]) => sauber(p.name).toLowerCase());
+  let neu = basis;
+  for (let n = 2; belegt.includes(neu.toLowerCase()); n++) neu = basis.slice(0, 11) + " " + n;
+  return neu;
+}
+
+// Alle Verbundenen kommen mit in die neue Lobby. Wer gerade getrennt ist, wird beim nächsten hello ergänzt.
+function hostNeueLobby() {
+  const alt = S.game;
+  S.game = lobbyZustand(alt);
+  S.actions = {};
+  S.players = Object.fromEntries(Object.entries(S.players)
+    .filter(([id]) => id === S.uid || leitungen.get(id)?.open)
+    .map(([id, p]) => [id, { name: p.name, role: null, gameId: p.gameId === alt.gameId ? S.game.gameId : null }]));
+}
+
+// Wendet eine Operation an. Die ID ist hier schon an die Verbindung gebunden.
+function hostAnwenden(op) {
+  const { id, data } = op;
+  const g = S.game;
+
+  if (op.t === "hello") {
+    const da = S.players[id];
+    if (!da && Object.keys(S.players).length < MAX_SPIELER) {
+      S.players[id] = { name: einmaligerName(op.name, id), role: null, gameId: g.gameId };
+    } else if (da && g.phase === "lobby") {
+      da.name = einmaligerName(op.name, id);
+    }
+  }
+
+  if (op.t === "player") {
+    if (data === null) {
+      delete S.players[id];
+    } else if (istObjekt(data) && (data.gameId === null || data.gameId === g.gameId)
+      && (S.players[id] || Object.keys(S.players).length < MAX_SPIELER)) {
+      S.players[id] = {
+        name: einmaligerName(data.name, id), role: rolleGueltig(data.role) ? data.role : null,
+        gameId: data.gameId, n: String(data.n ?? "").slice(0, 12),
+      };
+    }
+  }
+
+  if (op.t === "action" && istObjekt(data) && spielerIn(id) && data.gameId === g.gameId && data.step === g.step) {
+    const ziel = (x) => (typeof x === "string" ? x.slice(0, 12) : null);
+    S.actions[id] = {
+      pick: ziel(data.pick), heal: data.heal === true, poison: ziel(data.poison), done: data.done === true,
+      gameId: g.gameId, step: g.step, n: String(data.n ?? "").slice(0, 12),
+    };
+  }
+
+  if (op.t === "cmd") {
+    if (op.cmd === "start" && g.phase === "lobby") {
+      const spieler = lobbySpieler();
+      if (!startHindernis(spieler)) { S.game = startZustand(g, spieler); S.actions = {}; }
+    }
+    if ((op.cmd === "neueRunde" && g.phase === "end") || (op.cmd === "abbrechen" && g.phase !== "lobby")
+      || (op.cmd === "lobbyLeeren" && g.phase === "lobby")) hostNeueLobby();
+  }
+}
+
+// Fertige Wölfe werden wieder unfertig, wenn das Rudel uneinig ist.
+function hostWoelfePruefen() {
+  if (S.game.phase !== "night" || wolfsOpfer(S.game, S.actions) !== null) return;
+  for (const p of lebende(S.game)) {
+    if (p.role === "wolf" && S.actions[p.id]?.done) S.actions[p.id].done = false;
+  }
+}
+
+function hostVerarbeite(op) {
+  const alt = S.game;
+  hostAnwenden(op);
+  hostWoelfePruefen();
+  for (let neu; (neu = nextState(S.game, S.actions));) {
+    S.game = neu;
+    S.actions = {};
+  }
+  hostSichern();
+  const state = { game: S.game, players: S.players, actions: S.actions };
+  for (const c of leitungen.values()) sendeAn(c, { t: "state", state });
+  nachWechsel(alt);
+}
+
+function hostSichern() {
+  ablage.setze("zustand", { code: raum.code, state: { game: S.game, players: S.players, actions: S.actions } });
+}
+
+function hostEmpfang(c, m) {
+  if (!istObjekt(m) || !idGueltig(m.id) || m.id === S.uid || !S.da) return;
+  if (m.t === "hello") {
+    if (c.spielerId && c.spielerId !== m.id) return;
+    c.spielerId = m.id;
+    const alt = leitungen.get(m.id);
+    leitungen.set(m.id, c);
+    if (alt && alt !== c) alt.close();
+  }
+  if (c.spielerId !== m.id || leitungen.get(m.id) !== c) return;
+  if (m.t === "ping") sendeAn(c, { t: "pong" });
+  else if (["hello", "player", "action", "cmd"].includes(m.t)) hostVerarbeite(m);
+}
+
+function hostPeer() {
+  const p = peer = new Peer(PRAEFIX + raum.code);
+  p.on("open", () => {
+    if (p !== peer) return;
+    if (raum.neu) {
+      raum.neu = false;
+      S.game = lobbyZustand(null);
+      S.players = { [S.uid]: { name: sauber(ablageName), role: null, gameId: S.game.gameId } };
+      S.actions = {};
+      S.da = true;
+      ablage.setze("raum", { code: raum.code, host: true });
+      hostSichern();
+    }
+    render();
+  });
+  p.on("connection", (c) => {
+    const weg = () => { if (leitungen.get(c.spielerId) === c) leitungen.delete(c.spielerId); };
+    c.on("data", (m) => { if (p === peer) hostEmpfang(c, m); });
+    c.on("close", weg);
+    c.on("error", (e) => { console.warn(e); weg(); });
+  });
+  p.on("disconnected", () => { if (p === peer) renderNetz(); });
+  p.on("error", (e) => {
+    console.warn(e?.type, e);
+    if (p !== peer) return;
+    if (e?.type === "unavailable-id" && raum.neu) {
+      raum.code = neuerCode();
+      p.destroy();
+      hostPeer();
+    }
+    renderNetz();
+  });
+}
+
+// ===== Mitspieler =====
+
+function gastPeer() {
+  const p = peer = new Peer();
+  p.on("open", () => { if (p === peer && !conn?.open) verbinden(); });
+  p.on("error", (e) => {
+    console.warn(e?.type, e);
+    if (p !== peer) return;
+    // Der Gastgeber ist gerade nicht da, der nächste Takt versucht es wieder.
+    if (e?.type === "peer-unavailable" && !conn?.open) conn = null;
+    renderNetz();
+  });
+}
+
+function verbinden() {
+  const alt = conn;
+  conn = null;
+  bereit = false;
+  alt?.close();
+  renderNetz();
+  if (!peer?.open) return;
+  const c = peer.connect(PRAEFIX + raum.code, { reliable: true });
+  if (!c) return;
+  conn = c;
+  connSeit = Date.now();
+  const weg = () => { if (c === conn) { conn = null; bereit = false; renderNetz(); } };
+  c.on("open", () => {
+    if (c !== conn) return;
+    letzterEmpfang = Date.now();
+    sendeAn(c, { t: "hello", id: S.uid, name: ablageName });
+  });
+  c.on("data", (m) => { if (c === conn) gastEmpfang(m); });
+  c.on("close", weg);
+  c.on("error", (e) => { console.warn(e); weg(); });
+}
+
+function gastEmpfang(m) {
+  if (!istObjekt(m)) return;
+  letzterEmpfang = Date.now();
+  if (m.t === "ende") { raumVerlassen("Der Gastgeber hat den Raum geschlossen."); return; }
+  if (m.t !== "state" || !zustandGueltig(m.state)) return;
+
+  const alt = S.game;
+  S.game = m.state.game;
+  S.players = m.state.players;
+  S.actions = m.state.actions;
+  S.da = true;
+  clearTimeout(wartezeit);
+  raum.unerreichbar = false;
+  fehlversuche = 0;
+
+  // Bestätigtes und Veraltetes vergessen, den Rest weiter anzeigen.
+  const { player, action } = offen;
+  if (player) {
+    const veraltet = player.gameId !== null && player.gameId !== S.game.gameId;
+    if (veraltet || S.players[S.uid]?.n === player.n) offen.player = null;
+    else S.players[S.uid] = player;
+  }
+  if (action) {
+    const veraltet = action.gameId !== S.game.gameId || action.step !== S.game.step;
+    if (veraltet || S.actions[S.uid]?.n === action.n) offen.action = null;
+    else S.actions[S.uid] = action;
+  }
+  if (!bereit) {
+    bereit = true;
+    if (offen.player) sendeAn(conn, { t: "player", id: S.uid, data: offen.player });
+    if (offen.action) sendeAn(conn, { t: "action", id: S.uid, data: offen.action });
+  }
+  nachWechsel(alt);
+}
+
+// ===== Senden, für Gastgeber und Mitspieler derselbe Weg =====
+
+function sendeAn(c, nachricht) {
+  try { if (c?.open) c.send(nachricht); } catch (e) { console.warn(e); }
+}
+
+function schreibeMich(daten) {
+  const data = { ...daten, n: neueMarke() };
+  if (raum.host) return hostVerarbeite({ t: "player", id: S.uid, data });
+  offen.player = S.players[S.uid] = data;
+  sendeAn(conn, { t: "player", id: S.uid, data });
+  render();
+}
+
+function schreibeAktion(patch) {
+  const basis = meineAktion();
+  const data = {
+    pick: basis?.pick ?? null, heal: Boolean(basis?.heal), poison: basis?.poison ?? null, done: Boolean(basis?.done),
+    ...patch, gameId: S.game.gameId, step: S.game.step, n: neueMarke(),
+  };
+  if (raum.host) return hostVerarbeite({ t: "action", id: S.uid, data });
+  offen.action = S.actions[S.uid] = data;
+  sendeAn(conn, { t: "action", id: S.uid, data });
+  render();
+}
+
+function befehl(cmd) {
+  if (raum.host) return hostVerarbeite({ t: "cmd", id: S.uid, cmd });
+  if (conn?.open) sendeAn(conn, { t: "cmd", id: S.uid, cmd });
+  else kurzeMeldung("Das ging gerade nicht. Versuch es noch einmal, wenn die Verbindung wieder steht.");
+}
+
+// ===== Raum und Verbindung =====
+
+let ablageName = "";
+
+function raumStarten(code, host, neu) {
+  raum = { code, host, neu, unerreichbar: false };
+  offen = { player: null, action: null };
+  conn = null;
+  bereit = false;
+  fehlversuche = 0;
+  einladungOffen = true;
+  zeigeMeldung("");
+  setzeAdresse(host ? "" : "?raum=" + code);
+  if (host && !neu) {
+    const alt = ablage.lies("zustand");
+    if (alt?.code === code && zustandGueltig(alt.state)) {
+      S.game = alt.state.game;
+      S.players = alt.state.players;
+      S.actions = alt.state.actions;
+      S.da = true;
+    } else {
+      raum.neu = true;
+    }
+  }
+  if (!host) ablage.setze("raum", { code, host: false });
+  peerStarten();
+}
+
+function peerStarten() {
+  const alt = peer;
+  peer = conn = null;
+  bereit = false;
+  alt?.destroy();
+  raum.unerreichbar = false;
+  clearTimeout(wartezeit);
+  wartezeit = setTimeout(() => {
+    if (raum && !S.da) { raum.unerreichbar = true; render(); }
+  }, 12000);
+  if (raum.host) hostPeer(); else gastPeer();
+  render();
+}
+
+function raumVerlassen(text) {
+  if (!raum) return;
+  if (raum.host) {
+    for (const c of leitungen.values()) sendeAn(c, { t: "ende" });
+    ablage.weg("zustand");
+  } else {
+    sendeAn(conn, { t: "player", id: S.uid, data: null });
+  }
+  ablage.weg("raum");
+  clearTimeout(wartezeit);
+  const alt = peer;
+  setTimeout(() => alt?.destroy(), 600); // die letzte Nachricht soll noch ankommen
+  raum = peer = conn = null;
+  leitungen.clear();
+  offen = { player: null, action: null };
+  Object.assign(S, { da: false, game: null, players: {}, actions: {} });
+  ui = neueUi();
+  rolleAendern = rolleSichtbar = false;
+  if ($("menue").open) $("menue").close();
+  setzeAdresse("");
+  zeigeMeldung(text || "");
+  render();
+}
+
+function setzeAdresse(suche) {
+  try { history.replaceState(null, "", location.pathname + suche); } catch { /* egal */ }
+}
+
+// Läuft alle 3 Sekunden und wenn die Seite wieder sichtbar wird.
+function takt() {
+  if (!raum || document.hidden) return;
+  try {
+    if (!peer || peer.destroyed) {
+      if (raum.host) hostPeer(); else gastPeer();
+    } else if (peer.disconnected) {
+      peer.reconnect();
+    } else if (!raum.host) {
+      const jetzt = Date.now();
+      if (conn?.open && jetzt - letzterEmpfang < 12000) {
+        sendeAn(conn, { t: "ping", id: S.uid });
+      } else if (!conn || conn.open || jetzt - connSeit > 9000) {
+        fehlversuche++;
+        if (fehlversuche % 4 === 0) {
+          // Mehrfach gescheitert, dann ganz frisch anfangen.
+          const alt = peer;
+          conn = null;
+          bereit = false;
+          gastPeer();
+          alt.destroy();
+        } else {
+          verbinden();
+        }
+      }
+    }
+  } catch (e) {
+    console.warn(e);
+  }
+  renderNetz();
+}
+
+function renderNetz() {
+  let text = "";
+  if (raum && S.da) {
+    if (raum.host && !peer?.open) text = "Neue Verbindungen sind gerade nicht möglich, ich versuche es erneut";
+    if (!raum.host && !(conn?.open && bereit)) text = "Verbindung zum Gastgeber unterbrochen, ich versuche es erneut";
+  }
+  if ($("netz").textContent !== text) $("netz").textContent = text;
+  $("netz").hidden = !text;
+}
+
+// Nach jedem neuen Spielstand, alt ist das vorherige Spiel.
+function nachWechsel(alt) {
+  if (alt?.gameId !== S.game.gameId || alt?.step !== S.game.step) {
+    ui = neueUi();
+    rolleSichtbar = false;
+  }
+  if (alt && alt.gameId !== S.game.gameId) {
+    rolleAendern = false;
+    if ($("menue").open) $("menue").close();
+  }
+  render();
+}
+
+// ----- Bildschirm wach halten -----
+
+let wachGewollt = false;
+async function wachBleiben() {
+  wachGewollt = true;
+  try { await navigator.wakeLock?.request("screen"); } catch (e) { console.warn(e); }
+}
+
+// ===== Darstellung =====
+
+// Während ein Finger auf dem Schirm liegt, wird nicht neu gebaut, sonst ginge der Tipp verloren.
+let fingerUnten = false;
+let renderOffen = false;
+let letzterSchritt = null;
+
+function render() {
+  if (fingerUnten) { renderOffen = true; return; }
+  renderOffen = false;
+  renderNetz();
+  $("start").hidden = Boolean(raum);
+  if (!raum || !S.da) {
+    renderOhneSpiel();
+    return;
+  }
+
+  const g = S.game;
+  const phase = g.phase;
+  const ich = S.players[S.uid];
+  const inLobby = Boolean(ich && ich.gameId === g.gameId);
+  const beitreten = phase === "lobby" && !inLobby;
+
+  tagFarben(["day", "vote", "verdict"].includes(phase));
+  $("beitritt").hidden = !beitreten;
+  $("menue-knopf").hidden = false;
+  renderKopf(phase, inLobby);
+  renderDorf(phase);
+
+  const fokus = document.activeElement?.dataset?.key;
+  const inhalt = phase === "lobby"
+    ? (inLobby ? ansichtLobby(ich) : [...(raum.host ? raumTeil() : []), ...ansichtWartendeLobby()])
+    : ansichtSpiel(phase);
+  $("ansicht").replaceChildren(...inhalt.filter(Boolean));
+  if (fokus) {
+    $("ansicht").querySelector(`[data-key="${CSS.escape(fokus)}"]`)?.focus({ preventScroll: true });
+  }
+
+  const schritt = g.gameId + "/" + g.step;
+  if (letzterSchritt !== null && letzterSchritt !== schritt) window.scrollTo(0, 0);
+  letzterSchritt = schritt;
+}
+
+function tagFarben(tag) {
+  document.body.classList.toggle("tag", tag);
+  $("farbe").content = tag ? "#4a3327" : "#14212c";
+}
+
+// Startbildschirm oder Warten auf die Verbindung.
+function renderOhneSpiel() {
+  tagFarben(false);
+  letzterSchritt = null;
+  for (const id of ["beitritt", "menue-knopf", "rolle-knopf", "dorf"]) $(id).hidden = true;
+  $("mein-name").textContent = "Werwolf";
+  let inhalt = [];
+  if (raum?.unerreichbar) {
+    inhalt = [
+      h("h1", {}, "Keine Verbindung"),
+      absatz(raum.host ? "Der Raum ließ sich nicht eröffnen. Prüfe bitte dein Internet."
+        : "Raum nicht erreichbar. Prüfe den Code und ob der Gastgeber die Seite offen hat. Am besten sind alle im selben WLAN."),
+      raum.host ? null : absatz("Raum " + raum.code, "leise"),
+      knopf("Erneut versuchen", peerStarten),
+      knopf("Zurück", () => raumVerlassen(), { normal: true }),
+    ];
+  } else if (raum) {
+    inhalt = [h("h1", {}, "Verbinde"),
+      absatz(raum.host ? "Dein Raum wird eröffnet." : `Du kommst gleich in den Raum ${raum.code}.`, "leise"),
+      knopf("Zurück", () => raumVerlassen(), { normal: true })];
+  }
+  $("ansicht").replaceChildren(...inhalt.filter(Boolean));
+}
+
+function renderKopf(phase, inLobby) {
+  const imSpiel = phase !== "lobby" ? spielerIn(S.uid) : null;
+  const rolle = imSpiel ? imSpiel.role : inLobby ? S.players[S.uid].role : null;
+  const name = imSpiel ? imSpiel.name : inLobby ? S.players[S.uid].name : null;
+  $("mein-name").textContent = name ? sauber(name) : phase === "lobby" ? "Werwolf" : "Zuschauer";
+  $("rolle-knopf").hidden = !rolleGueltig(rolle);
+  $("rolle-knopf").textContent = rolleSichtbar ? rollenName(rolle) : "Meine Rolle zeigen";
+}
+
+function renderDorf(phase) {
+  const leute = phase === "lobby" ? lobbySpieler() : S.game.roster;
+  $("dorf").hidden = leute.length === 0;
+  $("dorf").replaceChildren(...leute.map((p) => {
+    const tot = phase !== "lobby" && Object.hasOwn(S.game.dead || {}, p.id);
+    return h("li", { class: tot ? "tot" : null },
+      h("span", { class: "haus", "aria-hidden": "true" }),
+      h("span", { class: "wer" }, sauber(p.name)),
+      phase === "lobby" ? null : h("span", { class: "status" }, tot ? "tot" : "lebt"));
+  }));
+}
+
+const absatz = (text, klasse) => h("p", { class: klasse }, text);
+
+function knopf(text, onclick, opt = {}) {
+  return h("button", { type: "button", class: opt.normal ? null : "wichtig", disabled: opt.aus, onclick, "data-key": "k " + text }, text);
+}
+
+function wahl(key, text, aktiv, onclick) {
+  return h("button", { type: "button", class: "wahl", "aria-pressed": String(aktiv), "data-key": "w " + key, onclick }, h("span", {}, text));
+}
+
+function spielerWahl(leute, aktivId, beiTipp) {
+  return h("div", { class: "auswahl" }, leute.map((p) =>
+    wahl(p.id, sauber(p.name), p.id === aktivId, () => beiTipp(p.id))));
+}
+
+// ----- Lobby -----
+
+function lobbyListe(spieler) {
+  return h("ul", { class: "liste" }, spieler.map((p) =>
+    h("li", {}, h("span", {}, p.name), h("span", {}, p.role ? "✓ eingetragen" : "Rolle fehlt noch"))));
+}
+
+function ansichtWartendeLobby() {
+  const spieler = lobbySpieler();
+  return spieler.length ? [h("h2", {}, "Schon dabei"), lobbyListe(spieler)] : [];
+}
+
+const raumLink = () => location.origin + location.pathname + "?raum=" + raum.code;
+
+function qrBild() {
+  if (typeof qrcode === "undefined") return null;
+  try {
+    const q = qrcode(0, "M");
+    q.addData(raumLink());
+    q.make();
+    const el = h("div", { class: "qr", role: "img", "aria-label": "QR Code zum Beitreten" });
+    el.innerHTML = q.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
+    return el;
+  } catch (e) {
+    console.warn(e);
+    return null;
+  }
+}
+
+async function linkKopieren() {
+  try {
+    await navigator.clipboard.writeText(raumLink());
+    kopiert = true;
+    render();
+    setTimeout(() => { kopiert = false; if (raum) render(); }, 2500);
+  } catch (e) {
+    console.warn(e);
+    kurzeMeldung("Kopieren ging nicht. Halte den Link gedrückt und kopiere ihn von Hand.");
+  }
+}
+
+function raumTeil() {
+  const hinweis = absatz("Lasst alle den Bildschirm an. Der Gastgeber darf die Seite nicht schließen.", "leise");
+  if (!raum.host) return [absatz("Raum " + raum.code, "leise"), hinweis];
+  const schalter = knopf(einladungOffen ? "Einladung ausblenden" : `Einladung zeigen (Raum ${raum.code})`,
+    () => { einladungOffen = !einladungOffen; render(); }, { normal: true });
+  if (!einladungOffen) return [schalter, hinweis];
+  const qr = qrBild();
+  return [
+    h("h2", {}, "Lade die anderen ein"),
+    absatz(raum.code, "code"),
+    qr,
+    absatz(qr ? "Mit der Kamera scannen oder den Code eintippen." : "Schick den Link oder sag den Code an."),
+    knopf(kopiert ? "Link kopiert" : "Link kopieren", linkKopieren, { normal: true }),
+    absatz(raumLink(), "link"),
+    schalter,
+    hinweis,
+  ];
+}
+
+function ansichtLobby(ich) {
+  const spieler = lobbySpieler();
+  const hindernis = startHindernis(spieler);
+  const hatRolle = rolleGueltig(ich.role);
+  const summen = Object.keys(ROLLEN)
+    .map((r) => ({ r, n: spieler.filter((p) => p.role === r).length }))
+    .filter((x) => x.n > 0);
+
+  const rollenTeil = hatRolle && !rolleAendern
+    ? [knopf("Rolle eingetragen, antippen zum Ändern", () => { rolleAendern = true; render(); }, { normal: true })]
+    : [
+      absatz("Schau verdeckt auf deine Karte und trag sie hier ein."),
+      h("div", { class: "auswahl" }, Object.keys(ROLLEN).map((r) =>
+        wahl("rolle " + r, ROLLEN[r], false, () => {
+          rolleAendern = false;
+          schreibeMich({ name: sauber(ich.name), role: r, gameId: S.game.gameId });
+        }))),
+    ];
+
+  return [
+    ...raumTeil(),
+    h("h1", {}, "Deine Karte"),
+    ...rollenTeil,
+    absatz("Die App kennt Werwolf, Dorfbewohner, Seherin, Hexe und Jäger. Andere Karten (zum Beispiel Amor) bitte vor dem Austeilen aussortieren.", "leise"),
+    h("h2", {}, spieler.length === 1 ? "1 Spieler" : spieler.length + " Spieler"),
+    lobbyListe(spieler),
+    summen.length ? h("h2", {}, "Karten im Spiel") : null,
+    summen.length ? h("ul", { class: "liste" }, summen.map((x) =>
+      h("li", {}, h("span", {}, x.r === "wolf" && x.n > 1 ? "Werwölfe" : ROLLEN[x.r]), h("span", {}, String(x.n))))) : null,
+    absatz(hindernis || "Stimmen die Summen mit euren Karten überein? Dann kann es losgehen.", "leise"),
+    knopf("Spiel starten", () => befehl("start"), { aus: Boolean(hindernis) }),
+  ];
+}
+
+// ----- Laufendes Spiel -----
+
+function standText() {
+  const leben = lebende(S.game);
+  const n = leben.filter((p) => gueltigeAktion(S.game, S.actions, p.id)?.done).length;
+  return { n, von: leben.length, noetig: Math.floor(leben.length / 2) + 1 };
+}
+
+function fertigText() {
+  const { n, von } = standText();
+  return absatz(`${n} von ${von} fertig`, "leise");
+}
+
+function toteListe() {
+  const deaths = S.game.report?.deaths || [];
+  if (!deaths.length) return h("p", { class: "ergebnis" }, "Niemand ist gestorben.");
+  return h("div", { class: "ergebnis" }, deaths.map((id) =>
+    absatz(`${nameVon(id)} ist tot. Die Rolle war ${rollenName(spielerIn(id)?.role)}.`)));
+}
+
+function stimmenListe() {
+  const votes = S.game.report?.votes;
+  if (!votes) return [];
+  return [
+    h("h2", {}, "Die Stimmen"),
+    h("ul", { class: "liste" }, S.game.roster.filter((p) => Object.hasOwn(votes, p.id)).map((p) =>
+      h("li", {}, h("span", {}, sauber(p.name)),
+        h("span", {}, votes[p.id] === "none" ? "Enthaltung" : "gegen " + nameVon(votes[p.id]))))),
+  ];
+}
+
+function ansichtSpiel(phase) {
+  const g = S.game;
+  const ich = spielerIn(S.uid);
+  const lebtIch = lebende(g).some((p) => p.id === S.uid);
+  let hinweis = null;
+  if (phase !== "end" && !ich) hinweis = absatz("Du schaust gerade zu. Beim nächsten Spiel kannst du mitmachen.", "leise");
+  if (phase !== "end" && ich && !lebtIch) hinweis = absatz("Du bist tot, bitte nichts mehr verraten.", "ergebnis");
+
+  switch (phase) {
+    case "night":
+      return [h("h1", {}, "Nacht " + g.round), hinweis, ...(lebtIch ? nachtAktion(ich) : [
+        absatz("Das Dorf schläft, die Lebenden handeln an ihren Handys."), fertigText()])];
+
+    case "hunter": {
+      const binJaeger = g.hunter?.id === S.uid;
+      return [h("h1", {}, "Der letzte Schuss"), binJaeger ? null : hinweis, toteListe(),
+        ...(binJaeger ? jaegerAktion() : [absatz(`${nameVon(g.hunter?.id)} darf als Jäger noch einen Schuss abgeben. Wartet kurz.`)])];
+    }
+
+    case "day": {
+      const { n, noetig } = standText();
+      return [h("h1", {}, "Tag " + g.round), hinweis, absatz("Das ist in der Nacht passiert."), toteListe(),
+        absatz("Sprecht am Tisch darüber, wer ein Werwolf sein könnte."),
+        ...bereitKnopf(lebtIch, "Abstimmung starten", `${n} bereit, ${noetig} werden gebraucht`)];
+    }
+
+    case "vote":
+      return [h("h1", {}, "Abstimmung"), hinweis, ...(lebtIch ? stimmAktion() : [absatz("Die Lebenden stimmen verdeckt ab."), fertigText()])];
+
+    case "verdict": {
+      const { n, noetig } = standText();
+      return [h("h1", {}, "Urteil"), hinweis,
+        g.report?.tie ? absatz("Es gab einen Gleichstand.") : null,
+        toteListe(), ...stimmenListe(),
+        ...bereitKnopf(lebtIch, "Nacht beginnen", `${n} bereit, ${noetig} werden gebraucht`)];
+    }
+
+    default:
+      return [h("h1", {}, g.winner === "wolf" ? "Die Werwölfe gewinnen" : "Das Dorf gewinnt"),
+        toteListe(),
+        h("h2", {}, "Alle Rollen"),
+        h("ul", { class: "liste" }, g.roster.map((p) => h("li", {}, h("span", {}, sauber(p.name)), h("span", {}, rollenName(p.role))))),
+        ...stimmenListe(),
+        absatz("Mischt die Karten neu, bevor ihr weiterspielt.", "leise"),
+        knopf("Neue Runde", () => befehl("neueRunde"))];
+  }
+}
+
+function bereitKnopf(lebtIch, text, stand) {
+  if (!lebtIch) return [absatz(stand, "leise")];
+  const fertig = Boolean(meineAktion()?.done);
+  return [knopf(fertig ? "Du bist bereit" : text, () => schreibeAktion({ done: true }), { aus: fertig }), absatz(stand, "leise")];
+}
+
+function warteAnsicht() {
+  return [absatz("Du bist fertig. Leg das Handy verdeckt hin und warte auf die anderen."), fertigText()];
+}
+
+function nachtAktion(ich) {
+  const g = S.game;
+  const a = meineAktion();
+  if (a?.done) return warteAnsicht();
+  const andere = lebende(g).filter((p) => p.id !== S.uid);
+  const kopf = absatz("Halte dein Handy so, dass niemand mitlesen kann.", "leise");
+  const tippe = (id) => { ui.pick = id; render(); };
+
+  if (ich.role === "wolf") {
+    const rudel = andere.filter((p) => p.role === "wolf");
+    const einig = wolfsOpfer(g, S.actions) !== null;
+    return [kopf,
+      h("h2", {}, "Wen fresst ihr?"),
+      rudel.length ? h("ul", { class: "liste" }, rudel.map((p) => {
+        const pick = gueltigeAktion(g, S.actions, p.id)?.pick;
+        return h("li", {}, h("span", {}, sauber(p.name) + " (Werwolf)"), h("span", {}, pick ? "wählt " + nameVon(pick) : "überlegt noch"));
+      })) : absatz("Du bist der einzige Werwolf."),
+      spielerWahl(andere.filter((p) => p.role !== "wolf"), a?.pick, (id) => {
+        if (meineAktion()?.pick !== id) schreibeAktion({ pick: id, done: false });
+      }),
+      rudel.length && !einig ? absatz("Fertig geht erst, wenn alle Werwölfe dasselbe Opfer gewählt haben.", "leise") : null,
+      knopf("Fertig", () => {
+        if (wolfsOpfer(S.game, S.actions) !== null) schreibeAktion({ done: true });
+      }, { aus: !einig }),
+      fertigText()];
+  }
+
+  if (ich.role === "seherin") {
+    if (a?.pick) {
+      const istWolf = spielerIn(a.pick)?.role === "wolf";
+      return [kopf,
+        h("h2", {}, "Deine Vision"),
+        h("p", { class: "ergebnis" }, `${nameVon(a.pick)} ${istWolf ? "ist ein Werwolf." : "ist kein Werwolf."}`),
+        knopf("Fertig", () => schreibeAktion({ done: true })), fertigText()];
+    }
+    return [kopf,
+      h("h2", {}, "Wen willst du prüfen?"),
+      spielerWahl(andere, ui.pick, tippe),
+      knopf("Rolle prüfen", () => schreibeAktion({ pick: ui.pick }), { aus: !ui.pick }), fertigText()];
+  }
+
+  if (ich.role === "hexe") {
+    if (!woelfeFertig(g, S.actions)) {
+      return [kopf, h("h2", {}, "Noch einen Moment"),
+        absatz("Du bist dran, sobald das Opfer der Nacht feststeht. Behalte dein Handy im Blick."), fertigText()];
+    }
+    const opfer = wolfsOpfer(g, S.actions);
+    return [kopf,
+      h("h2", {}, "Deine Tränke"),
+      h("p", { class: "ergebnis" }, opfer === S.uid ? "Du bist das Opfer dieser Nacht." : nameVon(opfer) + " ist das Opfer dieser Nacht."),
+      g.healUsed ? absatz("Dein Heiltrank ist verbraucht.", "leise")
+        : wahl("heilen", opfer === S.uid ? "Dich selbst heilen" : nameVon(opfer) + " heilen", ui.heal, () => { ui.heal = !ui.heal; render(); }),
+      g.poisonUsed ? absatz("Dein Gifttrank ist verbraucht.", "leise") : absatz("Willst du jemanden vergiften? Nochmal antippen hebt die Wahl auf."),
+      g.poisonUsed ? null : spielerWahl(andere, ui.poison, (id) => { ui.poison = ui.poison === id ? null : id; render(); }),
+      knopf(ui.heal || ui.poison ? "Fertig" : "Fertig, ohne Trank", () => schreibeAktion({ heal: ui.heal, poison: ui.poison, done: true })),
+      fertigText()];
+  }
+
+  return [kopf,
+    h("h2", {}, "Wen verdächtigst du?"),
+    absatz("Deine Wahl hat keine Wirkung. Sie sorgt nur dafür, dass nachts alle tippen."),
+    spielerWahl(andere, ui.pick, tippe),
+    knopf("Fertig", () => schreibeAktion({ done: true }), { aus: !ui.pick }), fertigText()];
+}
+
+function jaegerAktion() {
+  if (meineAktion()?.done) return [absatz("Dein Schuss ist gefallen.")];
+  return [h("h2", {}, "Wen nimmst du mit?"),
+    spielerWahl(lebende(S.game), ui.pick, (id) => { ui.pick = id; render(); }),
+    knopf("Schießen", () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !ui.pick })];
+}
+
+function stimmAktion() {
+  if (meineAktion()?.done) return [absatz("Deine Stimme ist abgegeben."), fertigText()];
+  const tippe = (id) => { ui.pick = id; render(); };
+  const liste = spielerWahl(lebende(S.game), ui.pick, tippe);
+  liste.append(wahl("none", "Enthaltung", ui.pick === "none", () => tippe("none")));
+  return [absatz("Wen soll das Dorf hinrichten? Wähle verdeckt."), liste,
+    knopf("Stimme abgeben", () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !ui.pick }), fertigText()];
+}
+
+// ===== Menü =====
+
+function menueZeigen(frage) {
+  if (!S.da) return;
+  const lobby = S.game.phase === "lobby";
+  const zu = () => $("menue").close();
+  let inhalt;
+  if (frage === "lobby") {
+    inhalt = [
+      h("h2", {}, lobby ? "Lobby wirklich leeren?" : "Spiel wirklich abbrechen?"),
+      absatz("Das gilt für alle am Tisch. Danach trägt jeder seine Rolle neu ein."),
+      knopf(lobby ? "Ja, leeren" : "Ja, abbrechen", () => { zu(); befehl(lobby ? "lobbyLeeren" : "abbrechen"); }),
+      knopf("Nein, zurück", zu, { normal: true }),
+    ];
+  } else if (frage === "raum") {
+    inhalt = [
+      h("h2", {}, "Raum wirklich verlassen?"),
+      absatz(raum.host ? "Du bist der Gastgeber. Wenn du gehst, endet der Raum für alle."
+        : lobby ? "Du kannst mit dem Code jederzeit wieder beitreten."
+          : "Das Spiel läuft noch. Ohne dich kommen die anderen vielleicht nicht weiter."),
+      knopf("Ja, verlassen", () => { zu(); raumVerlassen(); }),
+      knopf("Nein, zurück", zu, { normal: true }),
+    ];
+  } else {
+    inhalt = [
+      h("h2", {}, "Menü"),
+      absatz("Raum " + raum.code, "leise"),
+      knopf(lobby ? "Lobby leeren" : "Spiel abbrechen und zurück zur Lobby", () => menueZeigen("lobby"), { normal: true }),
+      lobby && S.players[S.uid]?.gameId === S.game.gameId ? knopf("Selbst aussteigen", () => {
+        zu();
+        schreibeMich({ name: sauber(S.players[S.uid].name), role: null, gameId: null });
+      }, { normal: true }) : null,
+      knopf("Raum verlassen", () => menueZeigen("raum"), { normal: true }),
+      knopf("Schließen", zu),
+    ];
+  }
+  $("menue-inhalt").replaceChildren(...inhalt.filter(Boolean));
+  if (!$("menue").open) $("menue").showModal();
+}
+
+// ===== Start =====
+
+function merkeName(feld) {
+  const name = $(feld).value.trim().slice(0, 14);
+  if (!name) {
+    zeigeMeldung("Trag bitte zuerst deinen Namen ein.");
+    $(feld).focus();
+    return false;
+  }
+  ablageName = name;
+  ablage.setze("name", name);
+  $("start-name").value = $("name-feld").value = name;
+  document.activeElement?.blur();
+  return true;
+}
+
+// Wer ausgestiegen ist, kommt hierüber wieder in die Lobby.
+function beitreten(ereignis) {
+  ereignis.preventDefault();
+  const name = $("name-feld").value.trim().slice(0, 14);
+  if (lobbySpieler().some((p) => p.id !== S.uid && p.name.toLowerCase() === name.toLowerCase())) {
+    zeigeMeldung("Den Namen gibt es schon, nimm bitte einen anderen.");
+    return;
+  }
+  if (!merkeName("name-feld")) return;
+  zeigeMeldung("");
+  schreibeMich({ name, role: null, gameId: S.game.gameId });
+}
+
+function start() {
+  addEventListener("pointerdown", () => { fingerUnten = true; }, true);
+  const losgelassen = () => {
+    fingerUnten = false;
+    // Kurz warten, damit der Klick noch auf dem alten Knopf ankommt.
+    setTimeout(() => { if (renderOffen) render(); }, 60);
+  };
+  addEventListener("pointerup", losgelassen, true);
+  addEventListener("pointercancel", losgelassen, true);
+  addEventListener("click", wachBleiben, { once: true, capture: true });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    if (wachGewollt) wachBleiben();
+    takt();
+  });
+
+  if (typeof Peer === "undefined") {
+    $("ansicht").replaceChildren(h("h1", {}, "Es fehlt etwas"),
+      absatz("Ein Baustein für die Verbindung konnte nicht geladen werden. Prüfe dein Internet und lade die Seite neu."),
+      knopf("Neu laden", () => location.reload()));
+    return;
+  }
+
+  $("start").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!merkeName("start-name")) return;
+    const code = $("code-feld").value.trim().toUpperCase();
+    if (!codeGueltig(code)) {
+      zeigeMeldung("Der Raumcode besteht aus 4 Buchstaben, I und O kommen nicht vor.");
+      $("code-feld").focus();
+      return;
+    }
+    raumStarten(code, false, false);
+  });
+  $("eroeffnen-knopf").addEventListener("click", () => {
+    if (merkeName("start-name")) raumStarten(neuerCode(), true, true);
+  });
+  $("beitritt").addEventListener("submit", beitreten);
+  $("menue-knopf").addEventListener("click", () => menueZeigen());
+  $("rolle-knopf").addEventListener("click", () => {
+    rolleSichtbar = !rolleSichtbar;
+    clearTimeout(rolleTimer);
+    if (rolleSichtbar) rolleTimer = setTimeout(() => { rolleSichtbar = false; render(); }, 4000);
+    render();
+  });
+
+  S.uid = ablage.lies("id");
+  if (!idGueltig(S.uid)) {
+    S.uid = "s-" + neueMarke();
+    ablage.setze("id", S.uid);
+  }
+  const name = ablage.lies("name");
+  if (typeof name === "string") ablageName = name.trim().slice(0, 14);
+  $("start-name").value = $("name-feld").value = ablageName;
+
+  const ausLink = (new URLSearchParams(location.search).get("raum") || "").trim().toUpperCase();
+  const alt = ablage.lies("raum");
+  const code = codeGueltig(ausLink) ? ausLink : codeGueltig(alt?.code) ? alt.code : "";
+  if (code) {
+    // Mit Einladung steht das Beitreten oben.
+    $("code-feld").value = code;
+    $("start").append($("eroeffnen-teil"));
+    $("eroeffnen-knopf").classList.remove("wichtig");
+  }
+  if (code && alt?.code === code && ablageName) raumStarten(code, alt.host === true, false);
+  else render();
+  setInterval(takt, 3000);
+}
+
+if (typeof document !== "undefined") start();
+</script>
+</body>
+</html>
