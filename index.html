@@ -701,7 +701,11 @@ function naechsterEintrag() {
   try {
     const u = aeusserung = new SpeechSynthesisUtterance(eintrag.text);
     const stimmen = speechSynthesis.getVoices();
-    const stimme = stimmen.find((v) => /^de[-_]de/i.test(v.lang)) || stimmen.find((v) => /^de([-_]|$)/i.test(v.lang));
+    // Keine feste Stimme erzwingen: ohne u.voice nimmt das Handy die in den
+    // Einstellungen gewählte deutsche Stimme. Nur eine klar hochwertige
+    // Stimme (Premium, Erweitert) wird ausdrücklich bevorzugt.
+    const deutsch = stimmen.filter((v) => /^de([-_]|$)/i.test(v.lang));
+    const stimme = deutsch.find((v) => /premium/i.test(v.name)) || deutsch.find((v) => /erweitert|enhanced/i.test(v.name));
     if (stimme) u.voice = stimme;
     u.lang = "de-DE";
     u.rate = 0.9;
