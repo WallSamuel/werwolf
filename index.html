@@ -194,6 +194,88 @@ function woelfeFertig(game, actions) {
     .every((p) => gueltigeAktion(game, actions, p.id)?.done);
 }
 
+// ----- Nacht mit Erzählerstimme, die Rollen kommen nacheinander dran -----
+
+const NACHT_ROLLEN = { wolves: "wolf", seer: "seherin", witch: "hexe" };
+const NACHT_SCHRITTE = Object.keys(NACHT_ROLLEN);
+
+const mitErzaehler = (game) => game.erzaehler !== false;
+const nachtSchritt = (game) => (NACHT_SCHRITTE.includes(game.nightStep) ? game.nightStep : "wolves");
+const ersterSchritt = (game) => (mitErzaehler(game) ? "wolves" : null);
+
+function naechsterSchritt(game) {
+  const leben = lebende(game);
+  return NACHT_SCHRITTE.slice(NACHT_SCHRITTE.indexOf(nachtSchritt(game)) + 1).find((s) =>
+    leben.some((p) => p.role === NACHT_ROLLEN[s]) && !(s === "witch" && game.healUsed && game.poisonUsed)) || null;
+}
+
+function schrittFertig(game, actions) {
+  const schritt = nachtSchritt(game);
+  if (schritt === "wolves") return woelfeFertig(game, actions);
+  return lebende(game).filter((p) => p.role === NACHT_ROLLEN[schritt])
+    .every((p) => gueltigeAktion(game, actions, p.id)?.done);
+}
+
+// Nur in der Nacht mit Erzähler eingeschränkt, sonst gelten die Regeln der jeweiligen Phase.
+function istDran(game, id) {
+  if (game.phase !== "night" || !mitErzaehler(game)) return true;
+  return lebende(game).some((p) => p.id === id && p.role === NACHT_ROLLEN[nachtSchritt(game)]);
+}
+
+const ANSAGE_BEGINN = {
+  wolves: "Die Werwölfe erwachen und wählen ihr Opfer.",
+  seer: "Die Seherin erwacht und prüft einen Spieler.",
+  witch: "Die Hexe erwacht.",
+};
+const ANSAGE_ENDE = {
+  wolves: "Die Werwölfe schlafen wieder ein.",
+  seer: "Die Seherin schläft wieder ein.",
+  witch: "Die Hexe schläft wieder ein.",
+};
+
+// Was die Erzählerstimme bei genau diesem Zustandswechsel sagt.
+function ansagen(alt, neu) {
+  if (!mitErzaehler(neu) || neu.phase === "lobby") return [];
+  const liste = [];
+  const sag = (text) => liste.push({ text });
+  const pause = (pauseMs) => liste.push({ pauseMs });
+  const wer = (id) => neu.roster.find((p) => p.id === id);
+  const vorher = alt.phase === "night" ? nachtSchritt(alt) : null;
+  const jetzt = neu.phase === "night" ? nachtSchritt(neu) : null;
+  const deaths = neu.report?.deaths || [];
+
+  if (jetzt && !vorher) {
+    sag("Es wird Nacht. Alle schließen die Augen.");
+    pause(3000);
+  }
+  if (vorher && vorher !== jetzt) {
+    sag(ANSAGE_ENDE[vorher]);
+    pause(2000);
+  }
+  if (jetzt && vorher !== jetzt) sag(ANSAGE_BEGINN[jetzt]);
+  if (vorher && !jetzt) {
+    const namen = deaths.map((id) => wer(id).name);
+    sag("Es wird Tag. Alle öffnen die Augen.");
+    sag(namen.length === 0 ? "In dieser Nacht ist niemand gestorben."
+      : namen.length === 1 ? `In dieser Nacht ist ${namen[0]} gestorben.`
+        : `In dieser Nacht sind ${namen.join(" und ")} gestorben.`);
+  }
+  if (alt.phase === "hunter" && neu.phase !== "hunter") sag(`Der Jäger hat ${wer(deaths.at(-1)).name} erschossen.`);
+  if (alt.phase === "day" && neu.phase === "vote") sag("Die Abstimmung beginnt.");
+  if (alt.phase === "vote" && neu.phase !== "vote") {
+    const opfer = wer(deaths[0]);
+    if (opfer) sag(`Das Dorf hat ${opfer.name} verurteilt. ${opfer.name} war ${ROLLEN[opfer.role]}.`);
+    else sag(neu.report?.tie ? "Gleichstand. Niemand stirbt." : "Niemand wurde verurteilt.");
+  }
+  if (neu.phase === "hunter" && alt.phase !== "hunter") {
+    sag(`${wer(neu.hunter.id).name} war der Jäger und darf noch einen Schuss abgeben.`);
+  }
+  if (neu.phase === "end" && alt.phase !== "end") {
+    sag(neu.winner === "wolf" ? "Die Werwölfe haben gewonnen." : "Das Dorf hat gewonnen.");
+  }
+  return liste;
+}
+
 function sieger(game) {
   const leben = lebende(game);
   const woelfe = leben.filter((p) => p.role === "wolf").length;
@@ -224,7 +306,12 @@ function nextState(game, actions) {
   const mehrheit = fertig * 2 > leben.length;
 
   if (game.phase === "night") {
-    if (!alle || !woelfeFertig(game, actions)) return null;
+    if (mitErzaehler(game)) {
+      if (!schrittFertig(game, actions)) return null;
+      // step bleibt gleich, damit alle Aktionen der Nacht bis zur Auflösung gelten.
+      const nightStep = naechsterSchritt(game);
+      if (nightStep) return { ...game, nightStep };
+    } else if (!alle || !woelfeFertig(game, actions)) return null;
     const opfer = wolfsOpfer(game, actions);
     const hexe = leben.find((p) => p.role === "hexe");
     const trank = hexe ? aktion(hexe.id) : null;
@@ -234,6 +321,7 @@ function nextState(game, actions) {
     if (!heilt) tote.push({ id: opfer, cause: "wolf" });
     if (gift && !tote.some((t) => t.id === gift)) tote.push({ id: gift, cause: "poison" });
     return aufloesen(game, tote, "day", {
+      nightStep: null,
       healUsed: Boolean(game.healUsed) || heilt,
       poisonUsed: Boolean(game.poisonUsed) || Boolean(gift),
       report: { deaths: tote.map((t) => t.id), votes: null, tie: false },
@@ -272,7 +360,7 @@ function nextState(game, actions) {
 
   if (game.phase === "verdict") {
     return mehrheit
-      ? { ...game, phase: "night", round: game.round + 1, step: game.step + 1, report: null }
+      ? { ...game, phase: "night", round: game.round + 1, step: game.step + 1, report: null, nightStep: ersterSchritt(game) }
       : null;
   }
   return null;
@@ -284,6 +372,7 @@ function lobbyZustand(vorher) {
   return {
     gameId: "g" + (nr + 1), step: (vorher?.step || 0) + 1, phase: "lobby", round: 0,
     roster: [], dead: {}, healUsed: false, poisonUsed: false, report: null, hunter: null, winner: null,
+    erzaehler: vorher?.erzaehler !== false, nightStep: null,
   };
 }
 
@@ -291,7 +380,10 @@ function startZustand(game, spieler) {
   const roster = spieler
     .map((p) => ({ id: p.id, name: p.name, role: p.role }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { ...lobbyZustand(null), gameId: game.gameId, step: game.step + 1, phase: "night", round: 1, roster };
+  return {
+    ...lobbyZustand(null), gameId: game.gameId, step: game.step + 1, phase: "night", round: 1, roster,
+    erzaehler: mitErzaehler(game), nightStep: ersterSchritt(game),
+  };
 }
 
 // Liefert den Grund, warum noch nicht gestartet werden kann, oder null.
@@ -338,7 +430,6 @@ let ui = neueUi();
 function neueUi() {
   return { pick: null, heal: false, poison: null };
 }
-let rolleAendern = false;
 let rolleSichtbar = false;
 let rolleTimer = null;
 let einladungOffen = true;
@@ -463,7 +554,8 @@ function hostAnwenden(op) {
     }
   }
 
-  if (op.t === "action" && istObjekt(data) && spielerIn(id) && data.gameId === g.gameId && data.step === g.step) {
+  if (op.t === "action" && istObjekt(data) && spielerIn(id) && data.gameId === g.gameId && data.step === g.step
+    && istDran(g, id)) {
     const ziel = (x) => (typeof x === "string" ? x.slice(0, 12) : null);
     S.actions[id] = {
       pick: ziel(data.pick), heal: data.heal === true, poison: ziel(data.poison), done: data.done === true,
@@ -472,6 +564,9 @@ function hostAnwenden(op) {
   }
 
   if (op.t === "cmd") {
+    if (op.cmd === "erzaehler" && id === S.uid && g.phase === "lobby") {
+      S.game = { ...g, erzaehler: op.an === true && kannSprechen() };
+    }
     if (op.cmd === "start" && g.phase === "lobby") {
       const spieler = lobbySpieler();
       if (!startHindernis(spieler)) { S.game = startZustand(g, spieler); S.actions = {}; }
@@ -492,10 +587,13 @@ function hostWoelfePruefen() {
 function hostVerarbeite(op) {
   const alt = S.game;
   hostAnwenden(op);
+  if (S.game !== alt) erzaehle(alt, S.game);
   hostWoelfePruefen();
   for (let neu; (neu = nextState(S.game, S.actions));) {
+    const davor = S.game;
     S.game = neu;
-    S.actions = {};
+    if (neu.step !== davor.step) S.actions = {};
+    erzaehle(davor, neu);
   }
   hostSichern();
   const state = { game: S.game, players: S.players, actions: S.actions };
@@ -528,6 +626,7 @@ function hostPeer() {
     if (raum.neu) {
       raum.neu = false;
       S.game = lobbyZustand(null);
+      S.game.erzaehler = kannSprechen();
       S.players = { [S.uid]: { name: sauber(ablageName), role: null, gameId: S.game.gameId } };
       S.actions = {};
       S.da = true;
@@ -553,6 +652,95 @@ function hostPeer() {
     }
     renderNetz();
   });
+}
+
+// ===== Erzählerstimme, nur das Handy des Gastgebers spricht =====
+
+let stimmeFrei = false;      // in dieser Seitensitzung durch einen Tipp freigeschaltet
+let schlange = [];           // Einträge { text } oder { pauseMs }
+let spricht = false;
+let eintragNr = 0;           // macht verspätete Ereignisse alter Einträge wirkungslos
+let eintragTimer = null;
+let aeusserung = null;       // Verweis halten, sonst bleibt onend in manchen Browsern aus
+
+const kannSprechen = () => typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
+
+function erzaehle(alt, neu) {
+  if (neu.phase === "lobby") {
+    if (alt.phase !== "lobby") stille();
+    return;
+  }
+  const neue = ansagen(alt, neu);
+  if (!neue.length) return;
+  if (stimmeFrei) einreihen(neue);
+  else schlange = neue; // Ohne Freigabe wartet nur die neueste Ansage auf den Knopf.
+}
+
+function einreihen(eintraege) {
+  schlange.push(...eintraege);
+  if (!spricht) naechsterEintrag();
+}
+
+function naechsterEintrag() {
+  clearTimeout(eintragTimer);
+  const nr = ++eintragNr;
+  const eintrag = schlange.shift();
+  spricht = Boolean(eintrag);
+  if (!eintrag) return;
+  const weiter = () => { if (nr === eintragNr) naechsterEintrag(); };
+  if (eintrag.pauseMs) {
+    eintragTimer = setTimeout(weiter, eintrag.pauseMs);
+    return;
+  }
+  // Falls weder onend noch onerror kommt, geht es trotzdem weiter.
+  eintragTimer = setTimeout(() => {
+    if (nr !== eintragNr) return;
+    eintragTimer = setTimeout(weiter, 300);
+    try { speechSynthesis.cancel(); } catch (e) { console.warn(e); }
+  }, 5000 + eintrag.text.length * 150);
+  try {
+    const u = aeusserung = new SpeechSynthesisUtterance(eintrag.text);
+    const stimmen = speechSynthesis.getVoices();
+    const stimme = stimmen.find((v) => /^de[-_]de/i.test(v.lang)) || stimmen.find((v) => /^de([-_]|$)/i.test(v.lang));
+    if (stimme) u.voice = stimme;
+    u.lang = "de-DE";
+    u.rate = 0.9;
+    u.onend = weiter;
+    u.onerror = (e) => {
+      if (nr !== eintragNr) return;
+      if (e.error !== "not-allowed") { weiter(); return; }
+      // Der Browser will erst einen Tipp, der Knopf erscheint wieder.
+      clearTimeout(eintragTimer);
+      eintragNr++;
+      schlange.unshift(eintrag);
+      spricht = stimmeFrei = false;
+      render();
+    };
+    speechSynthesis.speak(u);
+  } catch (e) {
+    console.warn(e);
+    clearTimeout(eintragTimer);
+    eintragTimer = setTimeout(weiter, 0);
+  }
+}
+
+function stille() {
+  clearTimeout(eintragTimer);
+  eintragNr++;
+  schlange = [];
+  spricht = false;
+  if (kannSprechen()) speechSynthesis.cancel();
+}
+
+// Muss direkt aus einem Tipp heraus laufen, sonst bleibt das iPhone stumm.
+function stimmeEinschalten() {
+  if (!kannSprechen()) return;
+  stimmeFrei = true;
+  if (!spricht) {
+    schlange.unshift({ text: "Die Erzählerstimme ist bereit." });
+    naechsterEintrag();
+  }
+  render();
 }
 
 // ===== Mitspieler =====
@@ -675,6 +863,7 @@ function raumStarten(code, host, neu) {
     const alt = ablage.lies("zustand");
     if (alt?.code === code && zustandGueltig(alt.state)) {
       S.game = alt.state.game;
+      S.game.erzaehler = mitErzaehler(S.game) && kannSprechen();
       S.players = alt.state.players;
       S.actions = alt.state.actions;
       S.da = true;
@@ -703,6 +892,7 @@ function peerStarten() {
 function raumVerlassen(text) {
   if (!raum) return;
   if (raum.host) {
+    stille();
     for (const c of leitungen.values()) sendeAn(c, { t: "ende" });
     ablage.weg("zustand");
   } else {
@@ -717,7 +907,7 @@ function raumVerlassen(text) {
   offen = { player: null, action: null };
   Object.assign(S, { da: false, game: null, players: {}, actions: {} });
   ui = neueUi();
-  rolleAendern = rolleSichtbar = false;
+  rolleSichtbar = false;
   if ($("menue").open) $("menue").close();
   setzeAdresse("");
   zeigeMeldung(text || "");
@@ -772,12 +962,11 @@ function renderNetz() {
 
 // Nach jedem neuen Spielstand, alt ist das vorherige Spiel.
 function nachWechsel(alt) {
-  if (alt?.gameId !== S.game.gameId || alt?.step !== S.game.step) {
+  if (alt?.gameId !== S.game.gameId || alt?.step !== S.game.step || alt?.nightStep !== S.game.nightStep) {
     ui = neueUi();
     rolleSichtbar = false;
   }
   if (alt && alt.gameId !== S.game.gameId) {
-    rolleAendern = false;
     if ($("menue").open) $("menue").close();
   }
   render();
@@ -819,17 +1008,20 @@ function render() {
   $("menue-knopf").hidden = false;
   renderKopf(phase, inLobby);
   renderDorf(phase);
+  // Wer nachts nicht dran ist, bekommt einen ruhigen Schirm ohne jede Information.
+  if (!istDran(g, S.uid)) $("dorf").hidden = $("rolle-knopf").hidden = true;
 
   const fokus = document.activeElement?.dataset?.key;
   const inhalt = phase === "lobby"
-    ? (inLobby ? ansichtLobby(ich) : [...(raum.host ? raumTeil() : []), ...ansichtWartendeLobby()])
+    ? (inLobby ? ansichtLobby(ich) : [...(raum.host ? raumTeil() : []), ...erzaehlerTeil(), ...ansichtWartendeLobby()])
     : ansichtSpiel(phase);
+  if (raum.host && mitErzaehler(g) && !stimmeFrei) inhalt.unshift(knopf("Stimme einschalten", stimmeEinschalten));
   $("ansicht").replaceChildren(...inhalt.filter(Boolean));
   if (fokus) {
     $("ansicht").querySelector(`[data-key="${CSS.escape(fokus)}"]`)?.focus({ preventScroll: true });
   }
 
-  const schritt = g.gameId + "/" + g.step;
+  const schritt = g.gameId + "/" + g.step + "/" + (g.nightStep || "");
   if (letzterSchritt !== null && letzterSchritt !== schritt) window.scrollTo(0, 0);
   letzterSchritt = schritt;
 }
@@ -959,23 +1151,43 @@ function raumTeil() {
   ];
 }
 
+function erzaehlerTeil() {
+  const an = mitErzaehler(S.game);
+  const titel = "Erzählerstimme (Augen zu)";
+  const umschalten = () => {
+    if (an) stille(); else stimmeEinschalten();
+    hostVerarbeite({ t: "cmd", id: S.uid, cmd: "erzaehler", an: !an });
+  };
+  return [
+    h("h2", {}, "Erzählerstimme"),
+    !raum.host ? null : kannSprechen() ? wahl("erzaehler", titel, an, umschalten) : knopf(titel, null, { normal: true, aus: true }),
+    raum.host && !kannSprechen() ? absatz("Dieses Handy kann nicht sprechen. Die Erzählerstimme bleibt deshalb aus.") : null,
+    absatz(an ? "Die Erzählerstimme ist an. Nachts haben alle die Augen zu und das Handy des Gastgebers sagt, wer dran ist."
+      : "Die Erzählerstimme ist aus. Nachts tippen alle gleichzeitig am eigenen Handy."),
+    an ? absatz("Stellt das Handy des Gastgebers laut und den Stummschalter aus. Legt es in die Tischmitte oder haltet es gut hörbar.", "leise") : null,
+    an && raum.host ? knopf("Stimme testen", stimmeEinschalten, { normal: true }) : null,
+  ];
+}
+
 function ansichtLobby(ich) {
   const spieler = lobbySpieler();
   const hindernis = startHindernis(spieler);
   const hatRolle = rolleGueltig(ich.role);
-  const summen = Object.keys(ROLLEN)
+  const eingetragen = spieler.filter((p) => p.role).length;
+  // Summen erst zeigen, wenn sie keine einzelne Karte mehr verraten.
+  const alleDa = eingetragen === spieler.length && spieler.length >= 4;
+  const summen = !alleDa ? [] : Object.keys(ROLLEN)
     .map((r) => ({ r, n: spieler.filter((p) => p.role === r).length }))
     .filter((x) => x.n > 0);
 
-  const rollenTeil = hatRolle && !rolleAendern
-    ? [knopf("Rolle eingetragen, antippen zum Ändern", () => { rolleAendern = true; render(); }, { normal: true })]
+  const trageEin = (role) => schreibeMich({ name: sauber(ich.name), role, gameId: S.game.gameId });
+
+  const rollenTeil = hatRolle
+    ? [knopf("Rolle eingetragen, antippen zum Ändern", () => trageEin(null), { normal: true })]
     : [
       absatz("Schau verdeckt auf deine Karte und trag sie hier ein."),
       h("div", { class: "auswahl" }, Object.keys(ROLLEN).map((r) =>
-        wahl("rolle " + r, ROLLEN[r], false, () => {
-          rolleAendern = false;
-          schreibeMich({ name: sauber(ich.name), role: r, gameId: S.game.gameId });
-        }))),
+        wahl("rolle " + r, ROLLEN[r], false, () => trageEin(r)))),
     ];
 
   return [
@@ -985,11 +1197,17 @@ function ansichtLobby(ich) {
     absatz("Die App kennt Werwolf, Dorfbewohner, Seherin, Hexe und Jäger. Andere Karten (zum Beispiel Amor) bitte vor dem Austeilen aussortieren.", "leise"),
     h("h2", {}, spieler.length === 1 ? "1 Spieler" : spieler.length + " Spieler"),
     lobbyListe(spieler),
+    absatz(`${eingetragen} von ${spieler.length} haben ihre Rolle eingetragen`),
     summen.length ? h("h2", {}, "Karten im Spiel") : null,
     summen.length ? h("ul", { class: "liste" }, summen.map((x) =>
       h("li", {}, h("span", {}, x.r === "wolf" && x.n > 1 ? "Werwölfe" : ROLLEN[x.r]), h("span", {}, String(x.n))))) : null,
+    ...erzaehlerTeil(),
     absatz(hindernis || "Stimmen die Summen mit euren Karten überein? Dann kann es losgehen.", "leise"),
-    knopf("Spiel starten", () => befehl("start"), { aus: Boolean(hindernis) }),
+    knopf("Spiel starten", () => {
+      // Der Tipp auf Start schaltet die Stimme auf dem Handy des Gastgebers gleich mit frei.
+      if (raum.host && mitErzaehler(S.game) && kannSprechen()) stimmeFrei = true;
+      befehl("start");
+    }, { aus: Boolean(hindernis) }),
   ];
 }
 
@@ -1002,6 +1220,7 @@ function standText() {
 }
 
 function fertigText() {
+  if (S.game.phase === "night" && mitErzaehler(S.game)) return null;
   const { n, von } = standText();
   return absatz(`${n} von ${von} fertig`, "leise");
 }
@@ -1026,6 +1245,7 @@ function stimmenListe() {
 
 function ansichtSpiel(phase) {
   const g = S.game;
+  if (!istDran(g, S.uid)) return [h("h1", {}, "Augen zu"), absatz("Warte auf die Erzählerstimme.")];
   const ich = spielerIn(S.uid);
   const lebtIch = lebende(g).some((p) => p.id === S.uid);
   let hinweis = null;
