@@ -194,21 +194,28 @@ function partnerVon(game, id) {
   return paar.includes(id) ? paar.find((x) => x !== id) ?? null : null;
 }
 
-// Liefert das gemeinsame Opfer, wenn alle lebenden Wölfe dasselbe gewählt haben, sonst null.
-function wolfsOpfer(game, actions) {
+// Mögliche Opfer der Wölfe. Ein verliebter Werwolf frisst seinen Partner nicht.
+function wolfsZiele(game) {
   const leben = lebende(game);
   const woelfe = leben.filter((p) => p.role === "wolf");
+  return leben.filter((p) => p.role !== "wolf" && !woelfe.some((w) => partnerVon(game, w.id) === p.id));
+}
+
+// Liefert das gemeinsame Opfer, wenn alle lebenden Wölfe dasselbe gewählt haben, sonst null.
+function wolfsOpfer(game, actions) {
+  const woelfe = lebende(game).filter((p) => p.role === "wolf");
   const picks = woelfe.map((p) => gueltigeAktion(game, actions, p.id)?.pick);
-  // Ein verliebter Werwolf frisst seinen Partner nicht.
-  const ziel = leben.find((p) => p.id === picks[0] && p.role !== "wolf"
-    && !woelfe.some((w) => partnerVon(game, w.id) === p.id));
+  const ziel = wolfsZiele(game).find((p) => p.id === picks[0]);
   return ziel && picks.every((x) => x === ziel.id) ? ziel.id : null;
 }
 
+// Gibt es kein mögliches Opfer, ist das Rudel ohne Wahl fertig (mit Erzähler sofort, sonst nach dem Tipp auf Fertig).
 function woelfeFertig(game, actions) {
-  return wolfsOpfer(game, actions) !== null && lebende(game)
-    .filter((p) => p.role === "wolf")
-    .every((p) => gueltigeAktion(game, actions, p.id)?.done);
+  const woelfe = lebende(game).filter((p) => p.role === "wolf");
+  if (wolfsZiele(game).length === 0) {
+    return mitErzaehler(game) || woelfe.every((p) => gueltigeAktion(game, actions, p.id)?.done);
+  }
+  return wolfsOpfer(game, actions) !== null && woelfe.every((p) => gueltigeAktion(game, actions, p.id)?.done);
 }
 
 // ----- Nacht mit Erzählerstimme, die Rollen kommen nacheinander dran -----
@@ -417,8 +424,16 @@ function sieger(game) {
   if (leben.length === 2 && woelfe === 1 && partnerVon(game, leben[0].id) === leben[1].id) return "liebe";
   if (woelfe === 0) return "dorf";
   const andere = leben.length - woelfe;
-  if (woelfe !== andere) return woelfe > andere ? "wolf" : null;
-  // Gleich viele, dann kommt es auf die Stichstimme des Hauptmanns an.
+  if (andere === 0) return "wolf";
+  if (woelfe < andere) return null;
+  // Gleichstand oder Überzahl der Wölfe beendet das Spiel nur, wenn das Dorf nichts mehr drehen kann.
+  const lebt = (id) => leben.some((p) => p.id === id);
+  const hexeKann = leben.some((p) => p.role === "hexe") && (!game.healUsed || !game.poisonUsed);
+  const jaegerLebt = leben.some((p) => p.role === "jaeger");
+  const paarLebt = Array.isArray(game.lovers) && game.lovers.length === 2 && game.lovers.every(lebt);
+  if (hexeKann || jaegerLebt || paarLebt) return null;
+  if (woelfe > andere) return "wolf";
+  // Genau gleich viele, dann kommt es auf die Stichstimme des Hauptmanns an.
   if (!mitHauptmann(game) || !game.hauptmann) return "wolf";
   // Lebt der Hauptmann nicht mehr, steht die Nachfolge noch aus und es gibt noch keinen Sieg.
   return leben.find((p) => p.id === game.hauptmann)?.role === "wolf" ? "wolf" : null;
@@ -520,10 +535,10 @@ function nextState(game, actions) {
     const opfer = wolfsOpfer(game, actions);
     const hexe = leben.find((p) => p.role === "hexe");
     const trank = hexe ? aktion(hexe.id) : null;
-    const heilt = Boolean(trank?.heal) && !game.healUsed;
+    const heilt = Boolean(opfer) && Boolean(trank?.heal) && !game.healUsed;
     const gift = trank?.poison && !game.poisonUsed && lebt(trank.poison) ? trank.poison : null;
     const tote = [];
-    if (!heilt) tote.push({ id: opfer, cause: "wolf" });
+    if (opfer && !heilt) tote.push({ id: opfer, cause: "wolf" });
     if (gift && !tote.some((t) => t.id === gift)) tote.push({ id: gift, cause: "poison" });
     return aufloesen(game, tote, "day", {
       nightStep: null,
@@ -787,7 +802,7 @@ function hostAnwenden(op) {
 
 // Fertige Wölfe werden wieder unfertig, wenn das Rudel uneinig ist.
 function hostWoelfePruefen() {
-  if (S.game.phase !== "night" || wolfsOpfer(S.game, S.actions) !== null) return;
+  if (S.game.phase !== "night" || wolfsOpfer(S.game, S.actions) !== null || wolfsZiele(S.game).length === 0) return;
   for (const p of lebende(S.game)) {
     if (p.role === "wolf" && S.actions[p.id]?.done) S.actions[p.id].done = false;
   }
@@ -1629,6 +1644,12 @@ function nachtAktion(ich) {
 
   if (ich.role === "wolf") {
     const rudel = andere.filter((p) => p.role === "wolf");
+    const ziele = wolfsZiele(g);
+    if (ziele.length === 0) {
+      return [kopf, h("h2", {}, "Kein Opfer"),
+        absatz("Heute Nacht gibt es niemanden, den ihr fressen könnt."),
+        knopf("Fertig", () => schreibeAktion({ done: true })), fertigText()];
+    }
     const einig = wolfsOpfer(g, S.actions) !== null;
     return [kopf,
       h("h2", {}, "Wen fresst ihr?"),
@@ -1636,7 +1657,7 @@ function nachtAktion(ich) {
         const pick = gueltigeAktion(g, S.actions, p.id)?.pick;
         return h("li", {}, h("span", {}, sauber(p.name) + " (Werwolf)"), h("span", {}, pick ? "wählt " + nameVon(pick) : "überlegt noch"));
       })) : absatz("Du bist der einzige Werwolf."),
-      spielerWahl(andere.filter((p) => p.role !== "wolf" && p.id !== partnerVon(g, S.uid)), a?.pick, (id) => {
+      spielerWahl(ziele, a?.pick, (id) => {
         if (meineAktion()?.pick !== id) schreibeAktion({ pick: id, done: false });
       }),
       rudel.length && !einig ? absatz("Fertig geht erst, wenn alle Werwölfe dasselbe Opfer gewählt haben.", "leise") : null,
@@ -1668,9 +1689,10 @@ function nachtAktion(ich) {
     const opfer = wolfsOpfer(g, S.actions);
     return [kopf,
       h("h2", {}, "Deine Tränke"),
-      h("p", { class: "ergebnis" }, opfer === S.uid ? "Du bist das Opfer dieser Nacht." : nameVon(opfer) + " ist das Opfer dieser Nacht."),
+      h("p", { class: "ergebnis" }, !opfer ? "Heute Nacht gibt es kein Opfer."
+        : opfer === S.uid ? "Du bist das Opfer dieser Nacht." : nameVon(opfer) + " ist das Opfer dieser Nacht."),
       g.healUsed ? absatz("Dein Heiltrank ist verbraucht.", "leise")
-        : wahl("heilen", opfer === S.uid ? "Dich selbst heilen" : nameVon(opfer) + " heilen", ui.heal, () => { ui.heal = !ui.heal; render(); }),
+        : !opfer ? null : wahl("heilen", opfer === S.uid ? "Dich selbst heilen" : nameVon(opfer) + " heilen", ui.heal, () => { ui.heal = !ui.heal; render(); }),
       g.poisonUsed ? absatz("Dein Gifttrank ist verbraucht.", "leise") : absatz("Willst du jemanden vergiften? Nochmal antippen hebt die Wahl auf."),
       g.poisonUsed ? null : spielerWahl(andere, ui.poison, (id) => { ui.poison = ui.poison === id ? null : id; render(); }),
       knopf(ui.heal || ui.poison ? "Fertig" : "Fertig, ohne Trank", () => schreibeAktion({ heal: ui.heal, poison: ui.poison, done: true })),
