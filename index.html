@@ -54,26 +54,28 @@ p { margin: 0; overflow-wrap: anywhere; }
 .kopf .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
 .kopf button { width: auto; font-size: 16px; padding: 8px 12px; }
 
-/* Das Dorf, jedes Haus ist ein Mitspieler, Licht im Fenster heisst lebendig */
+/* Das Dorf, jeder Mitspieler hat eine Spielmarke aus Papier wie die Karten */
 .dorf {
-  list-style: none; display: flex; flex-wrap: wrap; justify-content: center;
-  margin: 0 0 24px; padding: 8px 0 10px; border-bottom: 2px solid var(--rand);
+  --spalte: calc((min(100vw, 460px) - 32px) / var(--spalten, 6));
+  list-style: none; display: flex; flex-wrap: wrap; justify-content: center; row-gap: 10px;
+  margin: 0 0 24px; padding: 8px 0 14px; border-bottom: 1px solid var(--rand);
 }
-.dorf li { flex: 0 0 16.6%; min-width: 56px; text-align: center; font-size: 14px; line-height: 1.2; padding: 0 2px; }
-.dorf .wer { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dorf .status { display: block; color: var(--leise); }
-.dorf .amt { display: block; margin: 0 -6px; font-size: 12px; font-weight: 700; color: var(--licht); }
-.haus {
-  display: block; position: relative; width: 38px; height: 44px; margin: 0 auto 4px;
-  background: var(--rand); clip-path: polygon(50% 0, 100% 40%, 100% 100%, 0 100%, 0 40%);
+.dorf li { flex: 0 0 calc(100% / var(--spalten, 6)); min-width: 0; padding: 0 1px; text-align: center; line-height: 1.2; }
+/* Lange Namen werden kleiner, erst danach brechen sie um. --laenge ist die Zeichenzahl des längsten Worts. */
+.dorf .wer { display: block; font-size: clamp(11px, calc((var(--spalte) - 4px) / (var(--laenge, 8) * .52)), 14px); overflow-wrap: anywhere; hyphens: auto; }
+.dorf .tot .wer { text-decoration: line-through; color: var(--leise); }
+.dorf .marke { --mass: min(46px, calc(var(--spalte) * .8)); }
+.dorf.eng .marke { --mass: min(36px, calc(var(--spalte) * .8)); }
+.marke {
+  display: grid; place-items: center; position: relative; width: var(--mass); height: var(--mass); margin: 0 auto 7px;
+  border-radius: 50%; background: var(--papier); color: var(--tinte); font: 700 calc(var(--mass) * .5)/1 var(--schrift-titel);
+  box-shadow: inset 0 0 0 2px var(--papier), inset 0 0 0 3.5px var(--tinte), inset 0 0 0 5px var(--papier), inset 0 0 0 5.6px var(--tinte);
 }
-.haus::after {
-  content: ""; position: absolute; left: 12px; top: 21px; width: 14px; height: 14px;
-  background: var(--licht); transition: background-color .8s;
-}
-.tot .haus { background: var(--flaeche); }
-.tot .haus::after { background: var(--grund); }
-.tot .wer { text-decoration: line-through; color: var(--leise); }
+.marke.ich { outline: 2px solid var(--licht); outline-offset: 2px; }
+.tot .marke { --papier: var(--flaeche); --tinte: var(--rand); }
+.marke svg { position: absolute; top: -5px; right: -7px; width: 21px; height: 21px; }
+.marke svg circle { fill: var(--licht); stroke: var(--grund); stroke-width: 2; }
+.marke svg path { fill: var(--auf-licht); }
 
 /* Inhalt */
 .stapel { display: flex; flex-direction: column; gap: 14px; }
@@ -83,7 +85,7 @@ p { margin: 0; overflow-wrap: anywhere; }
 .liste li > :last-child { text-align: right; color: var(--leise); }
 .auswahl { display: flex; flex-direction: column; gap: 8px; }
 .meldung { background: var(--flaeche); border: 2px solid var(--blut); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; }
-.liebe { height: 9.5em; overflow: auto; } /* feste Höhe, damit verliebt und nicht verliebt gleich aussehen */
+.liebe { height: 8em; overflow: auto; display: flex; flex-direction: column; } /* feste Höhe, damit verliebt und nicht verliebt gleich aussehen */
 .karten { display: flex; gap: 14px; }
 .karten.eine { justify-content: center; }
 .karten.eine .karte { max-width: 280px; }
@@ -94,7 +96,7 @@ p { margin: 0; overflow-wrap: anywhere; }
 .karte { flex: 1; min-width: 0; aspect-ratio: 1 / 1; padding: 0; border: 0; border-radius: 12px; background: none; perspective: 700px; }
 .karte:disabled { opacity: .45; }
 .karte .innen { position: relative; display: block; width: 100%; height: 100%; transform-style: preserve-3d; }
-.karte { --papier: #ece3d3; --tinte: #8a1a2b; }
+.karte, .marke { --papier: #ece3d3; --tinte: #8a1a2b; }
 .karte .kseite { position: absolute; inset: 0; border-radius: 10px; overflow: hidden; backface-visibility: hidden; -webkit-backface-visibility: hidden; background: var(--papier); box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
 .karte .kseite svg { display: block; width: 100%; height: 100%; fill: var(--tinte); }
 .karte .kseite .rahmen { fill: none; stroke: var(--tinte); stroke-width: 1.2; }
@@ -113,7 +115,34 @@ p { margin: 0; overflow-wrap: anywhere; }
 .karte.dreht .innen { animation: kartendreh .9s ease-in-out forwards; }
 .karte.offen, .karte.dreht { outline: 2px solid var(--licht); outline-offset: 3px; }
 @keyframes kartendreh { from { transform: rotateY(0); } to { transform: rotateY(180deg); } }
-.ergebnis { background: var(--flaeche); border-radius: 6px; padding: 16px; font-size: 21px; font-weight: 700; overflow-wrap: anywhere; }
+/* Hervorgehobene Aussage, ein Satz allein oder das Wichtigste groß (.haupt) mit kleinem Zusatz */
+.ergebnis { padding: 4px 0; text-align: center; font: 500 30px/1.15 var(--schrift-titel); text-wrap: balance; overflow-wrap: anywhere; }
+.ergebnis::after {
+  content: ""; display: block; flex: none; width: 132px; height: 9px; margin: 14px auto 0; background: var(--licht);
+  --zierde: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 132 9'%3E%3Cpath d='M0 4h56v1H0zM76 4h56v1H76zM66 0l4.5 4.5L66 9l-4.5-4.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: var(--zierde); mask: var(--zierde);
+}
+.ergebnis .haupt { display: block; font-size: 44px; font-weight: 700; line-height: 1.05; color: var(--licht); }
+.ergebnis .zusatz { display: block; font: 500 19px/1.35 var(--schrift-text); }
+.ergebnis > div + div { margin-top: 14px; }
+.ergebnis .marke { --mass: 76px; margin-bottom: 10px; }
+.ergebnis .marke svg { width: 30px; height: 30px; }
+.ergebnis.liebe::after { margin-top: auto; }
+.ergebnis.still { font-size: 24px; color: var(--leise); }
+.ergebnis.still::after { content: none; }
+
+/* Laufendes Spiel, Ansagen stehen mittig, Listen und Auswahl bleiben linksbündig */
+.spiel > h1, .spiel > h2, .spiel > p { text-align: center; text-wrap: balance; }
+.spiel > h2 { margin-top: 10px; }
+.augen-zu { position: fixed; inset: 0; display: grid; place-content: center; pointer-events: none; }
+.worte, .stimmen { list-style: none; margin: 0; padding: 0; }
+.worte li, .stimmen li { padding: 10px 0; border-bottom: 1px solid var(--flaeche); overflow-wrap: anywhere; }
+.worte li:last-child, .stimmen li:last-child { border-bottom: 0; }
+.worte b { display: block; font-size: 16px; line-height: 1.3; color: var(--licht); }
+.stimmen div { display: flex; justify-content: space-between; gap: 12px; font-weight: 700; }
+.stimmen div > * { min-width: 0; }
+.stimmen div > :last-child { flex: none; }
+.stimmen p { font-size: 17px; line-height: 1.35; color: var(--leise); }
 
 /* Verbindung und Einladung */
 .netz { position: sticky; top: 0; z-index: 2; background: var(--blut); color: var(--auf-licht); font-size: 15px; font-weight: 700; line-height: 1.25; text-align: center; padding: 6px 12px; }
@@ -1614,6 +1643,7 @@ function render() {
   const inLobby = Boolean(ich && ich.gameId === g.gameId);
   const beitreten = phase === "lobby" && !inLobby;
 
+  $("ansicht").classList.toggle("spiel", phase !== "lobby");
   tagFarben(["wahl", "gewaehlt", "day", "vote", "verdict", "erbe", "hunter"].includes(phase));
   $("beitritt").hidden = !beitreten;
   $("menue-knopf").hidden = false;
@@ -1653,6 +1683,7 @@ function tagFarben(tag) {
 // Startbildschirm oder Warten auf die Verbindung.
 function renderOhneSpiel() {
   tagFarben(false);
+  $("ansicht").classList.remove("spiel");
   letzterSchritt = null;
   for (const id of ["beitritt", "menue-knopf", "rolle-knopf", "dorf"]) $(id).hidden = true;
   $("mein-name").textContent = "Werwolf";
@@ -1686,17 +1717,29 @@ function renderKopf(phase, inLobby) {
   $("rolle-knopf").textContent = rolleSichtbar ? rollenName(rolle) + liebe : "Meine Rolle zeigen";
 }
 
+// Runde Spielmarke mit Anfangsbuchstabe, der Hauptmann trägt einen Stern. Das SVG ist eine feste Zeichenkette.
+function marke(p, hauptmann, attrs) {
+  const el = h("span", { class: "marke" + (p.id === S.uid ? " ich" : ""), ...attrs }, Array.from(sauber(p.name))[0].toUpperCase());
+  if (hauptmann) {
+    el.insertAdjacentHTML("beforeend", '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/>'
+      + '<path d="M12 4.8l2.1 4.6 5 .6-3.7 3.4 1 4.9-4.4-2.5-4.4 2.5 1-4.9L4.9 10l5-.6z"/></svg>');
+  }
+  return el;
+}
+
 function renderDorf(phase) {
   const leute = phase === "lobby" ? lobbySpieler() : S.game.roster;
+  const reihen = leute.length <= 6 ? 1 : leute.length <= 12 ? 2 : 3;
   $("dorf").hidden = leute.length === 0;
+  $("dorf").style.setProperty("--spalten", Math.max(4, Math.ceil(leute.length / reihen)));
+  $("dorf").classList.toggle("eng", reihen === 3);
   $("dorf").replaceChildren(...leute.map((p) => {
     const tot = phase !== "lobby" && Object.hasOwn(S.game.dead || {}, p.id);
+    const hauptmann = phase !== "lobby" && phase !== "erbe" && p.id === S.game.hauptmann;
+    const zustand = [anzeigeName(p), p.id === S.uid && "du selbst", phase !== "lobby" && (tot ? "tot" : "lebt"), hauptmann && "Hauptmann"];
     return h("li", { class: tot ? "tot" : null },
-      h("span", { class: "haus", "aria-hidden": "true" }),
-      h("span", { class: "wer" }, sauber(p.name)),
-      p.bot ? h("span", { class: "status" }, "(Bot)") : null,
-      phase === "lobby" ? null : h("span", { class: "status" }, tot ? "tot" : "lebt"),
-      phase !== "lobby" && phase !== "erbe" && p.id === S.game.hauptmann ? h("span", { class: "amt" }, "Hauptmann") : null);
+      marke(p, hauptmann, { role: "img", "aria-label": zustand.filter(Boolean).join(", ") }),
+      h("span", { class: "wer", "aria-hidden": "true", style: "--laenge:" + Math.max(...sauber(p.name).split(/[\s-]+/).map((w) => w.length)) }, sauber(p.name)));
   }));
 }
 
@@ -1911,26 +1954,40 @@ function fertigText() {
   return absatz(`${n} von ${von} fertig`, "leise");
 }
 
+// Hervorgehobene Aussage, das Wichtigste groß, davor und danach ein kleiner Zusatz.
+const aussageTeil = (haupt, { davor, danach } = {}) => [
+  davor ? h("span", { class: "zusatz" }, davor) : null,
+  h("span", { class: "haupt" }, haupt),
+  danach ? h("span", { class: "zusatz" }, danach) : null];
+const aussage = (haupt, zusatz) => h("p", { class: "ergebnis" }, aussageTeil(haupt, zusatz));
+
 function toteListe() {
   const deaths = S.game.report?.deaths || [];
-  if (!deaths.length) return h("p", { class: "ergebnis" }, "Niemand ist gestorben.");
-  const wie = { liebe: "starb aus Liebeskummer", hunter: "wurde vom Jäger erschossen" };
-  return h("div", { class: "ergebnis" }, deaths.map((id) =>
-    absatz(`${nameVon(id)} ${wie[S.game.dead[id]?.cause] || "ist tot"}. Die Rolle war ${rollenName(spielerIn(id)?.role)}.`)));
+  if (!deaths.length) return absatz("Niemand ist gestorben.", "ergebnis");
+  const wie = { liebe: " und starb aus Liebeskummer", hunter: " und wurde vom Jäger erschossen" };
+  return h("div", { class: "ergebnis" }, deaths.map((id) => h("div", {}, aussageTeil(nameVon(id),
+    { danach: "war " + rollenName(spielerIn(id)?.role) + (wie[S.game.dead[id]?.cause] || "") }))));
 }
 
-function stimmenListe(wort = "gegen ") {
+// Nach Ziel gruppiert, die meisten Stimmen zuerst, Enthaltungen am Ende.
+function stimmenListe() {
   const votes = S.game.report?.votes;
   if (!votes) return [];
+  const waehler = S.game.roster.filter((p) => Object.hasOwn(votes, p.id));
+  const gruppen = [...S.game.roster.map((p) => p.id), "none"]
+    .map((ziel) => ({ ziel, von: waehler.filter((p) => votes[p.id] === ziel) }))
+    .filter((x) => x.von.length)
+    .sort((x, y) => (x.ziel === "none") - (y.ziel === "none") || y.von.length - x.von.length);
   return [
     h("h2", {}, "Die Stimmen"),
-    h("ul", { class: "liste" }, S.game.roster.filter((p) => Object.hasOwn(votes, p.id)).map((p) =>
-      h("li", {}, h("span", {}, anzeigeName(p)),
-        h("span", {}, votes[p.id] === "none" ? "Enthaltung" : wort + nameVon(votes[p.id]))))),
+    h("ul", { class: "stimmen" }, gruppen.map(({ ziel, von }) => h("li", {},
+      h("div", {}, h("span", {}, ziel === "none" ? "Enthaltung" : anzeigeName(spielerIn(ziel))),
+        h("span", {}, von.length === 1 ? "1 Stimme" : von.length + " Stimmen")),
+      absatz("von " + von.map((p) => sauber(p.name)).join(", "))))),
   ];
 }
 
-const stichText = () => (S.game.report?.stich ? absatz("Gleichstand. Die Stimme des Hauptmanns hat entschieden.") : null);
+const stichText = () => (S.game.report?.stich ? absatz("Gleichstand. Die Stimme des Hauptmanns hat entschieden.", "leise") : null);
 
 function nachfolgerText() {
   const id = S.game.report?.nachfolger;
@@ -1942,12 +1999,12 @@ function ansichtSpiel(phase) {
   if (["dieb", "amor"].includes(phase) && !istDran(g, S.uid) && !mitErzaehler(g)) {
     return [h("h1", {}, "Nacht 1"), absatz(phase === "dieb" ? "Der Dieb wählt seine Karte." : "Amor wählt die Verliebten.")];
   }
-  if (!istDran(g, S.uid)) return [h("h1", {}, "Augen zu"), absatz("Warte auf die Erzählerstimme.")];
+  if (!istDran(g, S.uid)) return [h("h1", { class: "augen-zu" }, "Augen zu")];
   const ich = spielerIn(S.uid);
   const lebtIch = lebende(g).some((p) => p.id === S.uid);
   let hinweis = null;
   if (phase !== "end" && !ich) hinweis = absatz("Du schaust gerade zu. Beim nächsten Spiel kannst du mitmachen.", "leise");
-  if (phase !== "end" && ich && !lebtIch) hinweis = absatz("Du bist tot, bitte nichts mehr verraten.", "ergebnis");
+  if (phase !== "end" && ich && !lebtIch) hinweis = absatz("Du bist tot, bitte nichts mehr verraten.", "ergebnis still");
 
   switch (phase) {
     case "karten": {
@@ -1963,9 +2020,9 @@ function ansichtSpiel(phase) {
     case "gewaehlt": {
       const { n, noetig } = standText();
       return [h("h1", {}, "Euer Hauptmann"), hinweis,
-        h("p", { class: "ergebnis" }, `${nameVon(g.hauptmann)} ist euer Hauptmann.`),
-        g.report?.tie ? absatz("Bei Gleichstand hat das Los entschieden.") : null,
-        ...stimmenListe("für "),
+        h("p", { class: "ergebnis" }, marke(spielerIn(g.hauptmann) || {}, true, { "aria-hidden": "true" }), aussageTeil(nameVon(g.hauptmann))),
+        g.report?.tie ? absatz("Bei Gleichstand hat das Los entschieden.", "leise") : null,
+        ...stimmenListe(),
         ...bereitKnopf(lebtIch, "Weiter", `${n} bereit, ${noetig} werden gebraucht`)];
     }
 
@@ -1973,9 +2030,8 @@ function ansichtSpiel(phase) {
     case "erbe": {
       const { id, next } = g[phase];
       return [h("h1", {}, next === "day" ? "Tag " + g.round : "Urteil"), hinweis,
-        next === "day" ? absatz("Das ist in der Nacht passiert.") : null,
-        stichText(), toteListe(),
-        absatz(phase === "hunter" ? `${nameVon(id)} war Jäger und gibt noch einen Schuss ab.`
+        toteListe(), stichText(),
+        id === S.uid ? null : absatz(phase === "hunter" ? `${nameVon(id)} gibt noch einen Schuss ab.`
           : `${nameVon(id)} war Hauptmann und bestimmt seinen Nachfolger.`),
         ...(id !== S.uid ? [] : phase === "hunter" ? letzteWahl("Wen erschießt du?", "Schuss abgeben")
           : letzteWahl("Wer wird dein Nachfolger?", "Nachfolger bestimmen")),
@@ -1997,29 +2053,28 @@ function ansichtSpiel(phase) {
 
     case "day": {
       const { n, noetig } = standText();
-      return [h("h1", {}, "Tag " + g.round), hinweis, absatz("Das ist in der Nacht passiert."), toteListe(), nachfolgerText(),
+      return [h("h1", {}, "Tag " + g.round), hinweis, toteListe(), nachfolgerText(),
         ...botWorteTeil(),
-        absatz("Sprecht am Tisch darüber, wer ein Werwolf sein könnte."),
+        absatz("Sprecht am Tisch darüber, wer ein Werwolf sein könnte.", "leise"),
         ...bereitKnopf(lebtIch, "Abstimmung starten", `${n} bereit, ${noetig} werden gebraucht`)];
     }
 
     case "vote":
       return [h("h1", {}, "Abstimmung"), hinweis,
-        g.hauptmann ? absatz(`${nameVon(g.hauptmann)} ist Hauptmann, seine Stimme entscheidet bei Gleichstand.`) : null,
         ...(lebtIch ? stimmAktion() : [absatz("Die Lebenden stimmen verdeckt ab."), fertigText()])];
 
     case "verdict": {
       const { n, noetig } = standText();
       return [h("h1", {}, "Urteil"), hinweis,
-        g.report?.tie ? absatz("Es gab einen Gleichstand.") : null, stichText(),
-        toteListe(), nachfolgerText(), ...stimmenListe(),
+        toteListe(), g.report?.tie ? absatz("Es gab einen Gleichstand.", "leise") : null, stichText(),
+        nachfolgerText(), ...stimmenListe(),
         ...bereitKnopf(lebtIch, "Nacht beginnen", `${n} bereit, ${noetig} werden gebraucht`)];
     }
 
     default:
       return [h("h1", {}, g.winner === "liebe" ? "Die Verliebten haben gewonnen."
         : g.winner === "wolf" ? "Die Werwölfe gewinnen" : "Das Dorf gewinnt"),
-        stichText(), toteListe(),
+        toteListe(), stichText(),
         h("h2", {}, "Alle Rollen"),
         h("ul", { class: "liste" }, g.roster.map((p) => h("li", {}, h("span", {}, anzeigeName(p)), h("span", {},
           rollenName(p.role) + (p.id === g.diebId ? " (war Dieb)" : "") + (partnerVon(g, p.id) ? " (verliebt)" : "") + (p.id === g.hauptmann ? " (Hauptmann)" : ""))))),
@@ -2033,8 +2088,7 @@ function botWorteTeil() {
   const worte = S.game.worte || [];
   if (!worte.length) return [];
   return [h("h2", {}, "Die Bots sagen"),
-    h("ul", { class: "liste" }, worte.map((w) =>
-      h("li", {}, h("span", {}, anzeigeName(spielerIn(w.id))), h("span", {}, String(w.text ?? "")))))];
+    h("ul", { class: "worte" }, worte.map((w) => h("li", {}, h("b", {}, nameVon(w.id)), String(w.text ?? ""))))];
 }
 
 function bereitKnopf(lebtIch, text, stand) {
@@ -2085,7 +2139,7 @@ function nachtAktion(ich) {
       const istWolf = spielerIn(a.pick)?.role === "wolf";
       return [kopf,
         h("h2", {}, "Deine Vision"),
-        h("p", { class: "ergebnis" }, `${nameVon(a.pick)} ${istWolf ? "ist ein Werwolf." : "ist kein Werwolf."}`),
+        aussage(istWolf ? "ein Werwolf" : "kein Werwolf", { davor: nameVon(a.pick) + " ist" }),
         knopf("Fertig", () => schreibeAktion({ done: true })), fertigText()];
     }
     return [kopf,
@@ -2102,8 +2156,8 @@ function nachtAktion(ich) {
     const opfer = wolfsOpfer(g, S.actions);
     return [kopf,
       h("h2", {}, "Deine Tränke"),
-      h("p", { class: "ergebnis" }, !opfer ? "Heute Nacht gibt es kein Opfer."
-        : opfer === S.uid ? "Du bist das Opfer dieser Nacht." : nameVon(opfer) + " ist das Opfer dieser Nacht."),
+      opfer ? aussage(opfer === S.uid ? "Du selbst" : nameVon(opfer), { davor: "Das Opfer dieser Nacht" })
+        : absatz("Heute Nacht gibt es kein Opfer.", "ergebnis"),
       g.healUsed ? absatz("Dein Heiltrank ist verbraucht.", "leise")
         : !opfer ? null : wahl("heilen", opfer === S.uid ? "Dich selbst heilen" : nameVon(opfer) + " heilen", ui.heal, () => { ui.heal = !ui.heal; render(); }),
       g.poisonUsed ? absatz("Dein Gifttrank ist verbraucht.", "leise") : absatz("Willst du jemanden vergiften? Nochmal antippen hebt die Wahl auf."),
@@ -2126,8 +2180,7 @@ function gewaehltText() {
 
 function hauptmannWahl() {
   if (meineAktion()?.done) return [absatz("Deine Wahl ist getroffen.")];
-  return [absatz("Wähle verdeckt, auch dich selbst, wenn du willst."),
-    spielerWahl(lebende(S.game), ui.pick, (id) => { ui.pick = id; render(); }),
+  return [spielerWahl(lebende(S.game), ui.pick, (id) => { ui.pick = id; render(); }),
     knopf("Wahl bestätigen", () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !ui.pick })];
 }
 
@@ -2179,7 +2232,7 @@ function karteAufdecken(ich) {
   return [hinweis,
     h("div", { class: "karten eine" }, h("div", { class: "karte " + (seit < 900 ? "dreht" : "offen"), role: "img", "aria-label": "Deine Karte, " + rolle },
       h("span", { class: "innen", style: `animation-delay:-${seit}ms` }, rueck, kartenSeite("vorn", ich.role)))),
-    h("p", { class: "ergebnis" }, `Du bist ${rolle}.`),
+    aussage(rolle, { davor: "Du bist" }),
     ich.role !== "wolf" ? null : absatz(!rudel.length ? "Du bist der einzige Werwolf."
       : rudel.length === 1 ? `Der andere Werwolf ist ${rudel[0]}.`
         : `Die anderen Werwölfe sind ${rudel.slice(0, -1).join(", ")} und ${rudel.at(-1)}.`),
@@ -2234,8 +2287,8 @@ function verliebtAktion() {
   if (meineAktion()?.done) return warteAnsicht();
   const partner = partnerVon(S.game, S.uid);
   return [absatz("Halte dein Handy so, dass niemand mitlesen kann.", "leise"),
-    h("p", { class: "ergebnis liebe" }, partner
-      ? `Du bist verliebt in ${nameVon(partner)}. Stirbt einer von euch, stirbt auch der andere.` : "Du bist nicht verliebt."),
+    h("p", { class: "ergebnis liebe" }, aussageTeil(partner ? "verliebt in " + nameVon(partner) : "nicht verliebt",
+      { davor: "Du bist", danach: partner && "Stirbt einer von euch, stirbt auch der andere." })),
     knopf("Gesehen", () => schreibeAktion({ done: true })), fertigText()];
 }
 
@@ -2245,7 +2298,7 @@ function stimmAktion() {
   const liste = spielerWahl(lebende(S.game), ui.pick, tippe);
   // Enthaltungen gibt es nicht, jeder muss einen lebenden Spieler wählen.
   const gewaehlt = lebende(S.game).some((p) => p.id === ui.pick);
-  return [absatz("Wen soll das Dorf hinrichten? Wähle verdeckt. Jeder muss abstimmen."), liste,
+  return [absatz("Wen soll das Dorf hinrichten? Jeder muss abstimmen."), liste,
     knopf("Stimme abgeben", () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !gewaehlt }), fertigText()];
 }
 
