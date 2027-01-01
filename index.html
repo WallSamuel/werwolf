@@ -1167,18 +1167,59 @@ function stimmeEinschalten() {
 
 // ===== Klangkulisse, nur das Handy des Gastgebers macht Ton =====
 
-const KLANG_NACHT = ["karten", "dieb", "amor", "verliebt", "night"];
+const KLANG_NACHT = ["karten", "dieb", "beklaut", "amor", "verliebt", "night"];
 const KLANG_TAG = ["wahl", "gewaehlt", "day", "vote", "verdict", "hunter", "erbe"];
+const KLANG_ABSENKUNG = 0.3; // so viel bleibt von der Kulisse während einer Ansage
 
-let ton = null;              // { ctx, master, senke, nacht, tag, stimmung }
+// Jede Stimmung hat einen Grund (Wind und leise Haltetöne), der durchläuft, und Ereignisse,
+// die zufällig gestreut werden. Handylautsprecher geben unter 150 Hz kaum etwas wieder,
+// darum liegt fast alles zwischen 200 Hz und 4 kHz.
+// wind: [Frequenz, Güte, Stärke, Tempo], grund: [Frequenz, Stärke], erst und pause: Sekunden von bis
+// leise: beginnt nicht während einer Ansage, allein: nie zwei davon gleichzeitig
+const KLANG_STIMMUNGEN = {
+  nacht: {
+    wind: [[430, 0.8, 0.4, 0.9], [1500, 0.6, 0.09, 1]],
+    grund: [[110, 0.03], [164.8, 0.034], [220, 0.036], [329.6, 0.02]],
+    toene: [220, 261.6, 293.7, 329.6, 392, 440],
+    tonStaerke: 0.05,
+    hoehen: 900,
+    ereignisse: [
+      { spiele: klangBoe, erst: [0, 2], pause: [3, 8] },
+      { spiele: klangAtem, erst: [1, 4], pause: [3, 7] },
+      { spiele: klangFlaeche, erst: [0, 1], pause: [4, 7.5] },
+      { spiele: klangGrillen, erst: [1, 4], pause: [5, 12] },
+      { spiele: klangKauz, erst: [7, 20], pause: [20, 50], leise: true, allein: true },
+      { spiele: klangWolf, erst: [18, 50], pause: [55, 120], leise: true, allein: true },
+      { spiele: klangNachtglocke, erst: [2, 5], pause: [60, 130], leise: true, allein: true },
+    ],
+  },
+  tag: {
+    wind: [[650, 0.6, 0.14, 0.95], [2100, 0.5, 0.055, 1.05]],
+    grund: [[146.8, 0.018], [220, 0.027], [293.7, 0.025], [440, 0.014]],
+    toene: [293.7, 329.6, 370, 440, 493.9, 587.3],
+    tonStaerke: 0.045,
+    hoehen: 1500,
+    ereignisse: [
+      { spiele: klangBoe, erst: [0, 2], pause: [4, 9] },
+      { spiele: klangAtem, erst: [1, 4], pause: [3, 7] },
+      { spiele: klangFlaeche, erst: [0, 1], pause: [4, 7.5] },
+      { spiele: klangVogel, erst: [1, 3], pause: [2.5, 9], leise: true },
+      { spiele: klangKuckuck, erst: [20, 50], pause: [45, 110], leise: true, allein: true },
+      { spiele: klangTagglocke, erst: [3, 8], pause: [70, 160], leise: true, allein: true },
+    ],
+  },
+};
+
+let ton = null;              // { ctx, master, senke, eingang, hall, szenen, stimmung, timer, alleinBis }
 let klangProbe = null;       // "nacht" oder "tag" beim Anhören in der Lobby und auf der Probeseite
-let glockenTimer = null;
 let laut = null;
 
 const AudioKlasse = () => globalThis.AudioContext || globalThis.webkitAudioContext;
 const kannKlingen = () => typeof AudioKlasse() === "function";
 const klangAn = () => Boolean(raum?.host && S.game) && S.game.klang !== false && kannKlingen();
 const tonFehlt = () => klangAn() && ton?.ctx.state !== "running";
+const klangStreu = (von, bis) => von + Math.random() * (bis - von);
+const klangWahl = (liste) => liste[Math.floor(Math.random() * liste.length)];
 
 function lautstaerke() {
   if (laut === null) {
@@ -1189,78 +1230,402 @@ function lautstaerke() {
 }
 
 // Weiche Rampe, nach der angegebenen Zeit sind etwa 95 Prozent des Wegs geschafft.
-function weich(param, ziel, sekunden) {
-  const t = ton.ctx.currentTime;
+function weich(param, ziel, sekunden, t = ton.ctx.currentTime) {
   param.cancelScheduledValues(t);
   param.setTargetAtTime(ziel, t, sekunden / 3);
 }
 
+// ----- Bausteine, alle mit Kontext und Zeit als Parameter, damit sie auch im OfflineAudioContext laufen -----
+
+function klangPegel(ctx, wert, ziel) {
+  const g = ctx.createGain();
+  g.gain.value = wert;
+  g.connect(ziel);
+  return g;
+}
+
+function klangFilter(ctx, type, freq, q, ziel) {
+  const f = ctx.createBiquadFilter();
+  f.type = type;
+  f.frequency.value = freq;
+  f.Q.value = q;
+  f.connect(ziel);
+  return f;
+}
+
+function klangSpeicher(ctx, kanaele, sekunden, fuelle) {
+  const puffer = ctx.createBuffer(kanaele, Math.round(ctx.sampleRate * sekunden), ctx.sampleRate);
+  for (let k = 0; k < kanaele; k++) fuelle(puffer.getChannelData(k), ctx.sampleRate);
+  return puffer;
+}
+
+// Impulsantwort für den Hall: ausklingendes Rauschen, das nach hinten dumpfer wird.
+function hallFuellen(daten, rate) {
+  let dumpf = 0;
+  for (let i = 0; i < daten.length; i++) {
+    const x = i / daten.length;
+    dumpf += ((Math.random() * 2 - 1) - dumpf) * (0.6 - 0.5 * x);
+    daten[i] = dumpf * Math.min(1, i / (rate * 0.02)) * Math.exp(-5.5 * x) * (1 - x);
+  }
+}
+
+// Fünf Zirper mit kleinen Unregelmäßigkeiten, jeder aus mehreren kurzen Pulsen.
+function grilleFuellen(daten, rate) {
+  for (let z = 0; z < 5; z++) {
+    const beginn = z * 0.44 + klangStreu(0.01, 0.07);
+    const staerke = klangStreu(0.7, 1);
+    for (let p = 0; p < 6; p++) {
+      const ab = Math.round((beginn + p * 0.031) * rate);
+      const laenge = Math.round(0.022 * rate);
+      for (let i = 0; i < laenge && ab + i < daten.length; i++) {
+        daten[ab + i] = Math.sin(2 * Math.PI * 2950 * i / rate) * Math.sin(Math.PI * i / laenge) ** 2 * staerke * (0.5 + p * 0.1);
+      }
+    }
+  }
+}
+
+// Alles, was beiden Stimmungen gemeinsam ist. Weg des Tons: Eingang (ohne unhörbare Bässe),
+// sanfter Kompressor gegen Spitzen, Absenkung für die Ansagen, Lautstärke, Lautsprecher.
+function klangGeruest(ctx, lautstart, senkstart) {
+  const master = klangPegel(ctx, lautstart, ctx.destination);
+  const senke = klangPegel(ctx, senkstart, master);
+  const grenze = ctx.createDynamicsCompressor();
+  grenze.threshold.value = -14;
+  grenze.knee.value = 10;
+  grenze.ratio.value = 5;
+  grenze.attack.value = 0.01;
+  grenze.release.value = 0.35;
+  grenze.connect(senke);
+  const eingang = klangFilter(ctx, "highpass", 90, 0.7, grenze);
+  const hall = ctx.createConvolver();
+  hall.buffer = klangSpeicher(ctx, 1, 2.4, hallFuellen);
+  hall.connect(eingang);
+  const welle = (...obertoene) => ctx.createPeriodicWave(new Float32Array(obertoene.length + 1), new Float32Array([0, ...obertoene]));
+  return {
+    ctx, master, senke, eingang, hall,
+    rauschen: klangSpeicher(ctx, 1, 9, (d) => { for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }),
+    grille: klangSpeicher(ctx, 1, 2.2, grilleFuellen),
+    wellen: { warm: welle(1, 0.3, 0.12, 0.05), floete: welle(1, 0.08, 0.03), wolf: welle(1, 0.45, 0.2, 0.08) },
+  };
+}
+
+// Baut den durchlaufenden Grund einer Stimmung auf, zunächst stumm.
+function klangSzene(geruest, stimmung) {
+  const { ctx } = geruest;
+  const art = KLANG_STIMMUNGEN[stimmung];
+  const s = {
+    ctx, geruest, art,
+    ein: klangPegel(ctx, 0, geruest.eingang),
+    hall: klangPegel(ctx, 0, geruest.hall),
+    quellen: [], knoten: [], stimmen: new Set(), neu: true, abbau: null, letzterTon: 0,
+  };
+  s.hall.channelCount = 1; // Der Hall rechnet am meisten, einkanalig kostet er nur die Hälfte.
+  s.hall.channelCountMode = "explicit";
+  s.knoten.push(s.ein, s.hall);
+  s.wind = art.wind.map(([frequenz, guete, staerke, tempo]) => {
+    const menge = klangPegel(ctx, staerke * 0.4, s.ein);
+    const band = klangFilter(ctx, "bandpass", frequenz, guete, menge);
+    const q = ctx.createBufferSource();
+    q.buffer = geruest.rauschen;
+    q.loop = true;
+    q.playbackRate.value = tempo;
+    q.connect(band);
+    q.start(0, klangStreu(0, 8));
+    s.quellen.push(q);
+    s.knoten.push(menge, band);
+    return { menge, band, frequenz, staerke };
+  });
+  const dunkel = klangFilter(ctx, "lowpass", art.hoehen, 0.5, s.ein);
+  dunkel.connect(s.hall);
+  s.knoten.push(dunkel);
+  s.grund = art.grund.map(([frequenz, staerke]) => {
+    const menge = klangPegel(ctx, staerke * 0.6, dunkel);
+    const o = ctx.createOscillator();
+    o.setPeriodicWave(geruest.wellen.warm);
+    o.frequency.value = frequenz;
+    o.connect(menge);
+    o.start();
+    s.quellen.push(o);
+    s.knoten.push(menge);
+    return { menge, staerke, hoehe: o.detune };
+  });
+  return s;
+}
+
+function klangAbbauen(s) {
+  clearTimeout(s.abbau);
+  for (const v of [...s.stimmen]) v.weg();
+  for (const q of s.quellen) {
+    try { q.stop(); } catch { /* schon zu Ende */ }
+    q.disconnect();
+  }
+  for (const k of s.knoten) k.disconnect();
+}
+
+// Ein Einzelklang mit eigenem Weg in die Szene, trocken und über den Hall (viel Hall wirkt fern).
+// Ist die letzte Quelle verklungen, trennt er sich selbst vom Graphen.
+function klangStimme(s, { trocken, hall, ort = 0, hoehen = 6000 }) {
+  const { ctx } = s;
+  const dumpf = ctx.createBiquadFilter();
+  dumpf.type = "lowpass";
+  dumpf.frequency.value = hoehen;
+  const knoten = [dumpf];
+  let aus = dumpf;
+  if (ctx.createStereoPanner) { // fehlt in älterem Safari
+    aus = ctx.createStereoPanner();
+    aus.pan.value = ort;
+    dumpf.connect(aus);
+    knoten.push(aus);
+  }
+  for (const [wert, ziel] of [[trocken, s.ein], [hall, s.hall]]) {
+    const g = klangPegel(ctx, wert, ziel);
+    aus.connect(g);
+    knoten.push(g);
+  }
+  const quellen = [];
+  let offen = 0;
+  const v = {
+    // Hängt eine Quelle mit eigener Hüllkurve an, punkte sind [Zeit, Stärke].
+    dazu(quelle, t, ende, punkte) {
+      const g = klangPegel(ctx, 0, dumpf);
+      klangKurve(g.gain, punkte);
+      quelle.connect(g);
+      knoten.push(g);
+      quellen.push(quelle);
+      offen++;
+      quelle.onended = () => { if (!--offen) v.weg(); };
+      quelle.start(t);
+      quelle.stop(ende);
+    },
+    ton(welle, t, ende, frequenzen, punkte) {
+      const o = ctx.createOscillator();
+      if (welle) o.setPeriodicWave(welle);
+      klangKurve(o.frequency, frequenzen);
+      v.dazu(o, t, ende, punkte);
+    },
+    weg() {
+      for (const q of quellen) {
+        q.onended = null;
+        try { q.stop(); } catch { /* schon zu Ende */ }
+        q.disconnect();
+      }
+      for (const k of knoten) k.disconnect();
+      s.stimmen.delete(v);
+    },
+  };
+  s.stimmen.add(v);
+  return v;
+}
+
+function klangKurve(param, punkte) {
+  punkte.forEach(([t, wert], i) => i ? param.linearRampToValueAtTime(wert, t) : param.setValueAtTime(wert, t));
+}
+
+// Singt Noten [Beginn, Dauer, Frequenz von, Frequenz bis, Stärke, Anstieg] mit einer einzigen Quelle.
+function klangSingen(v, welle, t, noten) {
+  const hoehe = [];
+  const staerke = [];
+  let ende = 0;
+  for (const [ab, dauer, von, bis, wert, anstieg = 0.02] of noten) {
+    hoehe.push([t + ab, von], [t + ab + dauer, bis]);
+    staerke.push([t + ab, 0], [t + ab + Math.min(anstieg, dauer * 0.4), wert], [t + ab + dauer * 0.65, wert * 0.75], [t + ab + dauer, 0]);
+    ende = ab + dauer;
+  }
+  v.ton(welle, t, t + ende + 0.05, hoehe, staerke);
+  return ende;
+}
+
+// ----- Ereignisse: spielen ab t in der Szene s und geben ihre Dauer in Sekunden zurück -----
+
+// Der Wind sucht sich in unregelmäßigen Abständen eine neue Stärke, meist schwach, selten eine kräftige Böe.
+function klangBoe(s, t) {
+  const kraft = Math.random() ** 1.6;
+  const dauer = klangStreu(3.5, 7);
+  for (const w of s.wind) {
+    weich(w.menge.gain, w.staerke * (0.3 + 0.7 * kraft) * klangStreu(0.85, 1.15), dauer, t);
+    weich(w.band.frequency, w.frequenz * (0.8 + 0.6 * kraft) * klangStreu(0.9, 1.1), dauer, t);
+  }
+  return dauer;
+}
+
+// Ein Halteton wird langsam lauter oder leiser und verstimmt sich um wenige Cent, dadurch atmet
+// der Klangteppich. Zwei fest verstimmte Schwinger würden dagegen gleichmäßig pulsieren.
+function klangAtem(s, t) {
+  const g = klangWahl(s.grund);
+  const dauer = klangStreu(5, 9);
+  weich(g.menge.gain, g.staerke * klangStreu(0.2, 1), dauer, t);
+  weich(g.hoehe, klangStreu(-5, 5), dauer, t);
+  return dauer;
+}
+
+// Ein einzelner Ton schwillt an und verklingt, mehrere überlappen sich zu immer neuen Klängen.
+function klangFlaeche(s, t) {
+  const { toene, tonStaerke, hoehen } = s.art;
+  const f = s.letzterTon = klangWahl(toene.filter((x) => x !== s.letzterTon));
+  const dauer = klangStreu(11, 17);
+  const staerke = tonStaerke * klangStreu(0.6, 1);
+  const v = klangStimme(s, { trocken: 0.6, hall: 0.7, ort: klangStreu(-0.4, 0.4), hoehen });
+  const punkte = [[0, 0], [0.15, 0.25], [0.32, 0.8], [0.45, 1], [0.6, 0.8], [0.8, 0.25], [1, 0]].map(([x, y]) => [t + x * dauer, y * staerke]);
+  // Der zweite, leisere Ton gleitet leicht weg, so entsteht ein unregelmäßiges Schimmern.
+  v.ton(s.geruest.wellen.warm, t, t + dauer, [[t, f]], punkte);
+  v.ton(s.geruest.wellen.warm, t, t + dauer, [[t, f * klangStreu(0.997, 1.003)], [t + dauer, f * klangStreu(0.997, 1.003)]], punkte.map(([x, y]) => [x, y * 0.35]));
+  return dauer;
+}
+
+// Eine Grille zirpt eine Weile, jede etwas anders in Höhe und Tempo.
+function klangGrillen(s, t) {
+  const dauer = klangStreu(6, 15);
+  const staerke = klangStreu(0.03, 0.06);
+  const q = s.ctx.createBufferSource();
+  q.buffer = s.geruest.grille;
+  q.loop = true;
+  q.playbackRate.value = klangStreu(0.9, 1.12);
+  const v = klangStimme(s, { trocken: 0.8, hall: 0.35, ort: klangStreu(-0.8, 0.8) });
+  v.dazu(q, t, t + dauer, [[t, 0], [t + 2, staerke], [t + dauer - 2.5, staerke * 0.8], [t + dauer, 0]]);
+  return dauer;
+}
+
+// Waldkauz: ein langer Ruf, Pause, dann ein zitternder langer Ruf. Manchmal antwortet ein zweiter mit "kuwitt".
+function klangKauz(s, t) {
+  const f = klangStreu(740, 860);
+  const ort = klangStreu(-0.7, 0.7);
+  const v = klangStimme(s, { trocken: 0.35, hall: 0.9, ort, hoehen: 2200 });
+  const l = klangStreu(0.11, 0.17);
+  const noten = [[0, klangStreu(0.65, 0.9), f, f * 0.94, l, 0.12]];
+  let ab = noten[0][1] + klangStreu(1.1, 2);
+  noten.push([ab, 0.13, f * 0.95, f * 0.93, l * 0.5, 0.04]);
+  ab += 0.13 + klangStreu(0.3, 0.45);
+  const zittern = 4 + Math.floor(Math.random() * 4);
+  for (let i = 0; i < zittern; i++) {
+    noten.push([ab, 0.075, f * 0.96, f * 0.98, l * (0.35 + 0.5 * i / zittern), 0.03]);
+    ab += 0.085;
+  }
+  noten.push([ab, klangStreu(0.8, 1.2), f, f * 0.9, l, 0.07]);
+  let ende = klangSingen(v, s.geruest.wellen.floete, t, noten);
+  if (Math.random() < 0.35) {
+    const beginn = ende + klangStreu(0.8, 1.8);
+    const antwort = klangStimme(s, { trocken: 0.15, hall: 0.7, ort: -ort, hoehen: 2600 });
+    ende = beginn + klangSingen(antwort, s.geruest.wellen.floete, t + beginn, [
+      [0, 0.12, f * 1.25, f * 1.4, l * 0.5, 0.04], [0.17, 0.28, f * 1.5, f * 2.1, l * 0.6, 0.05]]);
+  }
+  return ende;
+}
+
+// Fernes Heulen, ein bis drei Tiere setzen nacheinander ein. Der Ton steigt, schwankt und sinkt ab.
+function klangWolf(s, t) {
+  const tiere = klangWahl([1, 1, 2, 2, 3]);
+  let beginn = 0;
+  let ende = 0;
+  for (let n = 0; n < tiere; n++) {
+    const dauer = klangStreu(3.8, 6);
+    const gipfel = klangStreu(390, 560);
+    const schwankung = klangStreu(0.5, 1.1);
+    const v = klangStimme(s, { trocken: 0.14, hall: 1, ort: klangStreu(-0.8, 0.8), hoehen: 1300 });
+    const hoehe = [];
+    for (let x = 0; x <= 1.0001; x += 0.04) {
+      const anstieg = x < 0.18 ? 1 - 0.42 * (1 - x / 0.18) ** 2 : 1;
+      const abfall = x > 0.68 ? 1 - 0.36 * ((x - 0.68) / 0.32) ** 1.6 : 1;
+      hoehe.push([t + beginn + x * dauer, gipfel * anstieg * abfall * (1 + 0.012 * Math.sin(2 * Math.PI * schwankung * x * dauer) + klangStreu(-0.004, 0.004))]);
+    }
+    const l = klangStreu(0.16, 0.24) * (n ? 0.7 : 1);
+    v.ton(s.geruest.wellen.wolf, t + beginn, t + beginn + dauer, hoehe,
+      [[0, 0], [0.12, 0.5], [0.25, 1], [0.6, 0.85], [0.85, 0.3], [1, 0]].map(([x, y]) => [t + beginn + x * dauer, y * l]));
+    ende = Math.max(ende, beginn + dauer);
+    beginn += klangStreu(1.2, 2.8);
+  }
+  return ende;
+}
+
+// Kirchenglocke aus unharmonischen Teiltönen [Verhältnis, Stärke, Nachklang], hohe verklingen zuerst.
+function klangGlocke(s, t, grundton, terz, schlaege, staerke) {
+  const v = klangStimme(s, { trocken: 0.25, hall: 0.9, ort: klangStreu(-0.5, 0.5), hoehen: 1900 });
+  let ab = 0;
+  for (let n = 0; n < schlaege; n++) {
+    const l = staerke * klangStreu(0.8, 1);
+    for (const [verhaeltnis, anteil, nachklang] of [[0.5, 0.2, 7], [1, 0.6, 6], [terz, 0.5, 5], [1.5, 0.22, 3.5], [2, 1, 4], [2.67, 0.3, 2.2], [3.01, 0.35, 1.8], [4.17, 0.2, 1.1]]) {
+      const o = s.ctx.createOscillator();
+      o.frequency.value = grundton * verhaeltnis * klangStreu(0.999, 1.001);
+      const a = anteil * l;
+      v.dazu(o, t + ab, t + ab + nachklang, [[0, 0], [0.012, 1], [nachklang * 0.1, 0.62], [nachklang * 0.25, 0.3], [nachklang * 0.5, 0.09], [nachklang, 0]].map(([x, y]) => [t + ab + x, y * a]));
+    }
+    ab += klangStreu(2.3, 2.7);
+  }
+  return ab + 3;
+}
+
+function klangNachtglocke(s, t) {
+  return klangGlocke(s, t, 220, 1.19, klangWahl([1, 2, 3]), 0.11);
+}
+
+function klangTagglocke(s, t) {
+  return klangGlocke(s, t, 293.7, 1.26, klangWahl([2, 3, 4]), 0.05);
+}
+
+
+function klangKuckuck(s, t) {
+  const v = klangStimme(s, { trocken: 0.3, hall: 0.7, ort: klangStreu(-0.7, 0.7), hoehen: 2200 });
+  const f = 740 * klangStreu(0.98, 1.02);
+  const noten = [];
+  const rufe = 2 + Math.floor(Math.random() * 5);
+  for (let i = 0; i < rufe; i++) {
+    const ab = i * 1.25 + klangStreu(0, 0.06);
+    noten.push([ab, 0.17, f, f * 0.98, 0.07, 0.03], [ab + 0.36, 0.3, f * 0.794, f * 0.785, 0.06, 0.04]);
+  }
+  return klangSingen(v, s.geruest.wellen.floete, t, noten);
+}
+
+// Eine kurze Vogelstrophe, frei nach Amsel, Meise, Buchfink oder Spatz.
+function klangVogel(s, t) {
+  const fern = Math.random();
+  const v = klangStimme(s, { trocken: 0.8 - 0.6 * fern, hall: 0.3 + 0.3 * fern, ort: klangStreu(-0.9, 0.9) });
+  const l = klangStreu(0.05, 0.09);
+  const noten = [];
+  let ab = 0;
+  const note = (dauer, von, bis, staerke, pause) => {
+    noten.push([ab, dauer, von, bis, staerke * l]);
+    ab += dauer + pause;
+  };
+  const anzahl = (von, bis) => Math.round(klangStreu(von, bis));
+  const art = klangWahl(["amsel", "amsel", "amsel", "meise", "fink", "spatz"]);
+  if (art === "amsel") {
+    for (let i = anzahl(3, 6); i > 0; i--) {
+      const f = klangStreu(1600, 2600);
+      note(klangStreu(0.12, 0.34), f, f * klangStreu(0.84, 1.16), 1, klangStreu(0.03, 0.14));
+    }
+    for (let i = anzahl(0, 5); i > 0; i--) note(0.05, klangStreu(2900, 3500), klangStreu(2700, 3700), 0.35, 0.025);
+  } else if (art === "meise") {
+    const f = klangStreu(3200, 3700);
+    for (let i = anzahl(3, 5); i > 0; i--) {
+      note(0.1, f, f * 0.98, 0.7, 0.04);
+      note(0.14, f * 0.78, f * 0.77, 0.8, 0.07);
+    }
+  } else if (art === "fink") {
+    const n = anzahl(8, 12);
+    for (let i = 0; i < n; i++) {
+      const f = 3600 - 1300 * i / n;
+      note(0.07, f * 1.08, f * 0.9, 0.4 + 0.5 * i / n, 0.075 - 0.035 * i / n);
+    }
+    note(0.16, 2300, 3100, 0.9, 0);
+  } else {
+    const f = klangStreu(2500, 2900);
+    for (let i = anzahl(2, 5); i > 0; i--) {
+      note(0.05, f, f * 1.3, 0.7, 0);
+      note(0.06, f * 1.3, f * 0.95, 0.6, klangStreu(0.15, 0.4));
+    }
+  }
+  return klangSingen(v, s.geruest.wellen.floete, t, noten);
+}
+
+// ----- Ablauf -----
+
 function tonBauen() {
   const ctx = new (AudioKlasse())();
-  const pegel = (wert, ziel) => {
-    const g = ctx.createGain();
-    g.gain.value = wert;
-    g.connect(ziel);
-    return g;
+  const geruest = klangGeruest(ctx, lautstaerke() / 200, spricht ? KLANG_ABSENKUNG : 1);
+  ton = { ...geruest, geruest, szenen: {}, stimmung: null, timer: new Set(), alleinBis: 0 };
+  ctx.onstatechange = () => {
+    klangPlanen();
+    if (raum) render();
   };
-  const schwinger = (type, freq, ziel) => {
-    const o = ctx.createOscillator();
-    o.type = type;
-    o.frequency.value = freq;
-    o.connect(ziel);
-    o.start();
-  };
-  const filter = (type, freq, q, ziel) => {
-    const f = ctx.createBiquadFilter();
-    f.type = type;
-    f.frequency.value = freq;
-    f.Q.value = q;
-    f.connect(ziel);
-    return f;
-  };
-  const master = pegel(lautstaerke() / 200, ctx.destination);
-  const senke = pegel(spricht ? 0.35 : 1, master);
-  const nacht = pegel(0, senke);
-  const tag = pegel(0, senke);
-
-  const rauschen = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
-  const daten = rauschen.getChannelData(0);
-  for (let i = 0; i < daten.length; i++) daten[i] = Math.random() * 2 - 1;
-  const wind = (staerke, ziel) => {
-    const menge = pegel(staerke, ziel);
-    const band = filter("bandpass", 480, 1.2, menge);
-    const quelle = ctx.createBufferSource();
-    quelle.buffer = rauschen;
-    quelle.loop = true;
-    quelle.connect(band);
-    quelle.start();
-    schwinger("sine", 0.07, pegel(230, band.frequency));
-    schwinger("sine", 0.11, pegel(staerke * 0.6, menge.gain));
-  };
-
-  const tief = filter("lowpass", 300, 0.5, nacht);
-  schwinger("sawtooth", 55, pegel(0.24, tief));
-  schwinger("sawtooth", 55.35, pegel(0.24, tief));
-  schwinger("sawtooth", 82.2, pegel(0.16, tief));
-  // Kleine Handylautsprecher geben die ganz tiefen Töne kaum wieder, darum eine hörbare dunkle Lage darüber.
-  const dunkel = filter("lowpass", 750, 0.7, nacht);
-  schwinger("sawtooth", 110, pegel(0.1, dunkel));
-  schwinger("sawtooth", 130.8, pegel(0.07, dunkel));
-  schwinger("sawtooth", 164.8, pegel(0.06, dunkel));
-  schwinger("sine", 220.6, pegel(0.05, dunkel));
-  wind(0.3, nacht);
-
-  const hell = filter("lowpass", 600, 0.5, tag);
-  schwinger("triangle", 110, pegel(0.25, hell));
-  schwinger("triangle", 110.4, pegel(0.2, hell));
-  schwinger("triangle", 165, pegel(0.2, hell));
-  schwinger("triangle", 220, pegel(0.12, hell));
-  schwinger("sine", 277.2, pegel(0.07, hell));
-  schwinger("sine", 330, pegel(0.07, hell));
-  wind(0.06, tag);
-
-  ctx.onstatechange = () => { if (raum) render(); };
-  ton = { ctx, master, senke, nacht, tag, stimmung: null };
 }
 
 // Muss direkt aus einem Tipp heraus laufen, sonst bleibt der Ton gesperrt.
@@ -1287,39 +1652,65 @@ function klangAnpassen() {
   const soll = klangProbe || (!klangAn() ? null : KLANG_NACHT.includes(phase) ? "nacht" : KLANG_TAG.includes(phase) ? "tag" : null);
   if (soll === ton.stimmung) return;
   ton.stimmung = soll;
-  weich(ton.nacht.gain, soll === "nacht" ? 1 : 0, 3);
-  weich(ton.tag.gain, soll === "tag" ? 1 : 0, 3);
-  clearTimeout(glockenTimer);
-  if (soll === "nacht") glockePlanen();
-}
-
-function glockePlanen() {
-  glockenTimer = setTimeout(() => {
-    if (ton.ctx.state === "running") glocke();
-    glockePlanen();
-  }, 12000 + Math.random() * 18000);
-}
-
-function glocke() {
-  const { ctx, nacht } = ton;
-  const t = ctx.currentTime;
-  for (const [freq, staerke, dauer] of [[147, 0.2, 7], [353, 0.05, 4]]) {
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.frequency.value = freq;
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(staerke, t + 0.03);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dauer);
-    o.connect(g);
-    g.connect(nacht);
-    o.start(t);
-    o.stop(t + dauer + 0.1);
+  try {
+    for (const [name, s] of Object.entries(ton.szenen)) if (name !== soll) klangAusblenden(name, s);
+    if (soll) {
+      const s = ton.szenen[soll] ||= klangSzene(ton.geruest, soll);
+      clearTimeout(s.abbau);
+      s.abbau = null;
+      weich(s.ein.gain, 1, 4);
+      weich(s.hall.gain, 1, 4);
+    }
+    klangPlanen();
+  } catch (e) {
+    console.warn(e); // Ein Fehler im Ton darf das Spiel nicht aufhalten.
   }
+}
+
+// Nach dem Ausblenden wird die Szene ganz abgebaut, in der Stille läuft also nichts weiter.
+function klangAusblenden(name, s) {
+  if (s.abbau) return;
+  weich(s.ein.gain, 0, 3.5);
+  weich(s.hall.gain, 0, 3.5);
+  s.abbau = setTimeout(() => {
+    delete ton.szenen[name];
+    klangAbbauen(s);
+  }, 7000);
+}
+
+// Setzt die Zufallsuhren der laufenden Stimmung neu auf, ohne laufenden Ton bleiben sie aus.
+function klangPlanen() {
+  for (const timer of ton.timer) clearTimeout(timer);
+  ton.timer.clear();
+  const s = ton.szenen[ton.stimmung];
+  if (!s || ton.ctx.state !== "running") return;
+  for (const e of s.art.ereignisse) klangWarten(s, e, s.neu ? klangStreu(...e.erst) : klangStreu(1, e.pause[1]));
+  s.neu = false;
+}
+
+function klangWarten(s, e, sekunden) {
+  const timer = setTimeout(() => {
+    ton.timer.delete(timer);
+    if (ton.ctx.state !== "running") return; // onstatechange plant neu, sobald der Ton wieder läuft
+    const jetzt = ton.ctx.currentTime;
+    if ((e.leise && spricht) || (e.allein && jetzt < ton.alleinBis)) {
+      klangWarten(s, e, klangStreu(1.5, 6));
+      return;
+    }
+    try {
+      const dauer = e.spiele(s, jetzt + 0.05);
+      if (e.allein) ton.alleinBis = jetzt + dauer + 3;
+    } catch (fehler) {
+      console.warn(fehler);
+    }
+    klangWarten(s, e, klangStreu(...e.pause));
+  }, sekunden * 1000);
+  ton.timer.add(timer);
 }
 
 // Während einer Ansage tritt die Kulisse zurück.
 function klangSenken(an) {
-  if (ton) weich(ton.senke.gain, an ? 0.35 : 1, an ? 0.5 : 1.5);
+  if (ton) weich(ton.senke.gain, an ? KLANG_ABSENKUNG : 1, an ? 0.5 : 1.5);
 }
 
 function klangTesten(stimmung) {
@@ -1806,7 +2197,7 @@ function klangTeil() {
       if (!an) klangStarten();
       hostVerarbeite({ t: "cmd", id: S.uid, cmd: "klang", an: !an });
     }),
-    absatz(an ? "Dein Handy spielt nachts Wind und tiefe Töne, am Tag eine ruhige Stimmung." : "Die Klangkulisse ist aus."),
+    absatz(an ? "Dein Handy spielt nachts Wind, Grillen und ab und zu ein Käuzchen, am Tag Vögel und eine leichte Brise." : "Die Klangkulisse ist aus."),
     ...(an ? klangBedienung() : []),
   ];
 }
@@ -2818,6 +3209,7 @@ function probeKlang() {
     ...(kannKlingen() ? klangBedienung() : [absatz("Dieser Browser kann keine Klangkulisse abspielen.")]),
     kannSprechen() ? knopf("Ansage testen", ansage) : absatz("Dieses Handy kann nicht sprechen."),
     absatz("Starte zuerst Nacht oder Tag, dann hörst du, wie die Kulisse bei der Ansage leiser wird.", "leise"),
+    absatz("Käuzchen, Wolf, Kuckuck und Glocke kommen zufällig, lass dir dafür ein bis zwei Minuten Zeit.", "leise"),
     h("p", {}, h("a", { href: "?probe=dieb" }, "Zur Probe für den Dieb")),
     h("p", {}, h("a", { href: "?probe=spiel" }, "Zum Probespiel mit Bots")),
     absatz("Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst.", "leise"),
