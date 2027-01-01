@@ -154,7 +154,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 </head>
 <body>
 <div id="netz" class="netz" role="status" hidden></div>
-<div id="probe-hinweis" class="netz probe" hidden>Probespiel mit Bots. Nichts davon geht an andere Handys. <a id="probe-ende" href="?">Probe beenden</a></div>
+<div id="probe-hinweis" class="netz probe" hidden>Probespiel mit Bots (<span class="fassung"></span>). Nichts davon geht an andere Handys. <a id="probe-ende" href="?">Probe beenden</a></div>
 <div class="seite">
   <header class="kopf">
     <span class="name" id="mein-name">Werwolf</span>
@@ -177,6 +177,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
       <input id="code-feld" name="raumcode" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="4 Buchstaben">
       <button class="wichtig" type="submit">Raum beitreten</button>
       <p id="probe-link" class="leise klein"><a href="?probe=spiel">Allein ausprobieren (Probespiel mit Bots)</a></p>
+      <p class="leise klein fassung"></p>
     </form>
     <form id="beitritt" class="stapel" hidden>
       <h1>Werwolf</h1>
@@ -193,6 +194,13 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script>
+// Bei jeder Änderung an der Datei um eins erhöhen, damit man am Handy sieht, ob das Update angekommen ist.
+const FASSUNG = "Fassung 27";
+if (typeof document !== "undefined") {
+  const zeigeFassung = () => document.querySelectorAll(".fassung").forEach((el) => { el.textContent = FASSUNG; });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", zeigeFassung); else zeigeFassung();
+}
+
 "use strict";
 
 // ===== Spielregeln (reine Funktionen, ohne DOM und ohne Netzwerk) =====
@@ -305,7 +313,8 @@ function darfHandeln(game, id) {
 
 // ----- Hauptmann -----
 
-const mitHauptmann = (game) => game.hauptmannAn !== false;
+// Der Hauptmann gehört immer zum Spiel, eine Einstellung dafür gibt es nicht mehr.
+const mitHauptmann = () => true;
 
 // ----- Die App verteilt die Karten -----
 
@@ -1766,22 +1775,13 @@ function erzaehlerTeil() {
     h("h2", {}, "Erzählerstimme"),
     !raum.host ? null : kannSprechen() ? wahl("erzaehler", titel, an, umschalten) : knopf(titel, null, { normal: true, aus: true }),
     raum.host && !kannSprechen() ? absatz("Dieses Handy kann nicht sprechen. Die Erzählerstimme bleibt deshalb aus.") : null,
-    absatz(an ? "Die Erzählerstimme ist an. Nachts haben alle die Augen zu und das Handy des Gastgebers sagt, wer dran ist."
-      : "Die Erzählerstimme ist aus. Nachts tippen alle gleichzeitig am eigenen Handy."),
-    an ? absatz("Stellt das Handy des Gastgebers laut und den Stummschalter aus. Legt es in die Tischmitte oder haltet es gut hörbar.", "leise") : null,
+    an ? null : absatz("Die Erzählerstimme ist aus. Nachts tippen alle gleichzeitig am eigenen Handy."),
     an && raum.host ? knopf("Stimme testen", stimmeEinschalten, { normal: true }) : null,
   ];
 }
 
 function hauptmannTeil() {
-  const an = mitHauptmann(S.game);
-  return [
-    h("h2", {}, "Hauptmann"),
-    raum.host ? wahl("hauptmann", "Hauptmann im Spiel", an,
-      () => hostVerarbeite({ t: "cmd", id: S.uid, cmd: "hauptmann", an: !an })) : null,
-    absatz(an ? "Der Hauptmann ist an. Ihr wählt ihn vor der ersten Nacht, seine Stimme entscheidet bei Gleichstand."
-      : "Der Hauptmann ist aus. Bei Gleichstand stirbt niemand."),
-  ];
+  return [];
 }
 
 function klangTeil() {
@@ -2283,6 +2283,7 @@ function menueZeigen(frage) {
       knopf("Schließen", zu),
     ];
   }
+  inhalt.push(h("p", { class: "leise klein" }, FASSUNG));
   $("menue-inhalt").replaceChildren(...inhalt.filter(Boolean));
   if (!$("menue").open) $("menue").showModal();
 }
