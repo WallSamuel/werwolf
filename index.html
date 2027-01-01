@@ -85,6 +85,12 @@ p { margin: 0; overflow-wrap: anywhere; }
 .meldung { background: var(--flaeche); border: 2px solid var(--blut); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; }
 .liebe { height: 9.5em; overflow: auto; } /* feste Höhe, damit verliebt und nicht verliebt gleich aussehen */
 .karten { display: flex; gap: 14px; }
+.karten.eine { justify-content: center; }
+.karten.eine .karte { max-width: 280px; }
+.deck li { align-items: center; }
+.stell { display: flex; align-items: center; gap: 6px; flex: none; }
+.stell button { width: 60px; min-height: 52px; padding: 0; font-size: 26px; }
+.stell span { width: 30px; text-align: center; color: var(--text); font-weight: 700; }
 .karte { flex: 1; min-width: 0; aspect-ratio: 1 / 1; padding: 0; border: 0; border-radius: 12px; background: none; perspective: 700px; }
 .karte:disabled { opacity: .45; }
 .karte .innen { position: relative; display: block; width: 100%; height: 100%; transform-style: preserve-3d; }
@@ -103,7 +109,7 @@ p { margin: 0; overflow-wrap: anywhere; }
 .karte .kseite text { fill: var(--tinte); font: 700 7px var(--schrift-text); letter-spacing: .1em; text-transform: uppercase; }
 .karte .vorn { transform: rotateY(180deg); }
 .karte .vorn .motiv { transform: translateY(-4px); }
-.karte.offen .innen { transform: rotateY(180deg); }
+.karte.offen .innen, .karte.dreht .innen { transform: rotateY(180deg); }
 .karte.dreht .innen { animation: kartendreh .9s ease-in-out forwards; }
 .karte.offen, .karte.dreht { outline: 2px solid var(--licht); outline-offset: 3px; }
 @keyframes kartendreh { from { transform: rotateY(0); } to { transform: rotateY(180deg); } }
@@ -133,6 +139,8 @@ button.wahl[aria-pressed="true"] { border-color: var(--licht); box-shadow: inset
 button.wahl[aria-pressed="true"]::after { background: var(--licht); border-color: var(--licht); }
 input { font-weight: 500; background: var(--grund); }
 input::placeholder { color: var(--leise); opacity: 1; }
+input[type="range"] { padding: 0; border: 0; background: none; accent-color: var(--licht); }
+a { color: var(--licht); font-weight: 700; }
 label { font-weight: 700; }
 :focus-visible { outline: 3px solid var(--licht); outline-offset: 3px; }
 
@@ -154,7 +162,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
   <main>
     <form id="start" class="stapel" novalidate hidden>
       <h1>Werwolf</h1>
-      <p>Ihr verteilt die Karten am Tisch, die App übernimmt den Spielleiter.</p>
+      <p>Die App übernimmt den Spielleiter. Die Karten verteilt ihr am Tisch oder die App.</p>
       <label for="start-name">Dein Name</label>
       <input id="start-name" name="spielername" maxlength="14" autocomplete="off">
       <div id="eroeffnen-teil" class="stapel">
@@ -167,7 +175,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
     </form>
     <form id="beitritt" class="stapel" hidden>
       <h1>Werwolf</h1>
-      <p>Ihr verteilt die Karten am Tisch, die App übernimmt den Spielleiter.</p>
+      <p>Die App übernimmt den Spielleiter. Die Karten verteilt ihr am Tisch oder die App.</p>
       <label for="name-feld">Dein Name</label>
       <input id="name-feld" name="spielername" maxlength="14" autocomplete="off" required>
       <button class="wichtig" type="submit">Mitspielen</button>
@@ -287,6 +295,43 @@ function darfHandeln(game, id) {
 
 const mitHauptmann = (game) => game.hauptmannAn !== false;
 
+// ----- Die App verteilt die Karten -----
+
+const mitApp = (game) => game.verteilung === "app";
+const deckMaximum = (rolle) => (["wolf", "dorf"].includes(rolle) ? 20 : 1);
+
+// Passendes Kartenset zur Spielerzahl, der Rest sind Dorfbewohner.
+function deckVorschlag(n) {
+  const deck = { wolf: n <= 5 ? 1 : maxWoelfe(n), seherin: 1, hexe: n >= 5 ? 1 : 0, amor: n >= 7 ? 1 : 0, jaeger: n >= 8 ? 1 : 0 };
+  return { ...deck, dorf: Math.max(0, n - Object.values(deck).reduce((a, b) => a + b, 0)) };
+}
+
+// Das gültige Kartenset, ohne eigene Einstellung gilt der Vorschlag.
+function deckVon(game, spielerzahl) {
+  const quelle = game.deck && typeof game.deck === "object" ? game.deck : deckVorschlag(spielerzahl);
+  return Object.fromEntries(Object.keys(ROLLEN).map((r) =>
+    [r, Math.min(deckMaximum(r), Math.max(0, Math.floor(Number(quelle[r])) || 0))]));
+}
+
+const deckKarten = (deck) => Object.keys(ROLLEN).flatMap((r) => Array(deck[r] || 0).fill(r));
+
+function deckHindernis(deck, spielerzahl) {
+  const karten = deckKarten(deck);
+  if (spielerzahl < 4) return "Es müssen mindestens 4 Leute mitspielen.";
+  if (karten.length !== spielerzahl) return "Die Karten passen nicht zur Spielerzahl. Ändert das Kartenset oder nehmt den Vorschlag.";
+  return startHindernis(karten.map((role) => ({ role })));
+}
+
+// Mischt das Kartenset und gibt jedem eine Karte. Nur der Gastgeber ruft das beim Start auf, nextState bleibt rein.
+function verteileKarten(spieler, deck) {
+  const topf = deckKarten(deck);
+  for (let i = topf.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [topf[i], topf[j]] = [topf[j], topf[i]];
+  }
+  return spieler.map((p, i) => ({ ...p, role: topf[i] }));
+}
+
 // Zählt die Stimmen der Lebenden aus, gewicht liefert das Stimmgewicht je Wähler.
 function auszaehlen(game, actions, gewicht) {
   const leben = lebende(game);
@@ -315,6 +360,8 @@ function ersteNacht(game) {
   const phase = ["dieb", "amor"].find((r) => game.roster.some((p) => p.role === r)) || "night";
   return { phase, nightStep: phase === "night" ? ersterSchritt(game) : null };
 }
+
+const nachKarten = (game) => (mitHauptmann(game) ? { phase: "wahl" } : ersteNacht(game));
 
 // ----- Dieb -----
 
@@ -371,6 +418,9 @@ function ansagen(alt, neu) {
   const ausLiebe = (id) => neu.dead[id]?.cause === "liebe";
   const sagLiebestod = () => deaths.filter(ausLiebe).forEach((id) => sag(`${wer(id).name} ist aus Liebeskummer gestorben.`));
 
+  if (neu.phase === "karten" && alt.phase !== "karten") {
+    sag("Die Karten sind verteilt. Schaut verdeckt auf euer Handy und deckt eure Karte auf.");
+  }
   if (neu.phase === "wahl" && alt.phase !== "wahl") {
     sag("Wählt jetzt euren Hauptmann. Seine Stimme entscheidet bei Gleichstand.");
   }
@@ -494,6 +544,10 @@ function nextState(game, actions) {
   const alle = fertig === leben.length;
   const mehrheit = fertig * 2 > leben.length;
 
+  if (game.phase === "karten") {
+    return alle ? { ...game, ...nachKarten(game), step: game.step + 1 } : null;
+  }
+
   if (game.phase === "wahl") {
     if (!alle) return null;
     const { votes, spitze } = auszaehlen(game, actions, () => 1);
@@ -590,6 +644,11 @@ function nextState(game, actions) {
   return null;
 }
 
+// Bleiben über neue Runden erhalten, ältere Spielstände kennen sie nicht.
+const einstellungen = (game) => ({
+  verteilung: game?.verteilung === "app" ? "app" : "karten", deck: game?.deck ?? null, klang: game?.klang !== false,
+});
+
 // Die neue gameId folgt fest aus der alten, damit gleichzeitige Klicks dasselbe Ergebnis schreiben.
 function lobbyZustand(vorher) {
   const nr = Number(String(vorher?.gameId || "g0").slice(1)) || 0;
@@ -598,7 +657,7 @@ function lobbyZustand(vorher) {
     roster: [], dead: {}, healUsed: false, poisonUsed: false, report: null, lovers: [], winner: null,
     erzaehler: vorher?.erzaehler !== false, nightStep: null,
     hauptmannAn: vorher?.hauptmannAn !== false, hauptmann: null, erbe: null, wach: null,
-    hunter: null, diebKarten: null, diebId: null,
+    hunter: null, diebKarten: null, diebId: null, ...einstellungen(vorher),
   };
 }
 
@@ -608,9 +667,9 @@ function startZustand(game, spieler, diebKarten = null) {
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const neu = {
     ...lobbyZustand(null), gameId: game.gameId, step: game.step + 1, round: 1, roster,
-    erzaehler: mitErzaehler(game), hauptmannAn: mitHauptmann(game), diebKarten,
+    erzaehler: mitErzaehler(game), hauptmannAn: mitHauptmann(game), diebKarten, ...einstellungen(game),
   };
-  return { ...neu, ...(mitHauptmann(game) ? { phase: "wahl" } : ersteNacht(neu)) };
+  return { ...neu, ...(mitApp(game) ? { phase: "karten" } : nachKarten(neu)) };
 }
 
 // Liefert den Grund, warum noch nicht gestartet werden kann, oder null.
@@ -636,7 +695,7 @@ const S = {
 
 const PRAEFIX = "werwolf-raum-";
 const BUCHSTABEN = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-const PHASEN = ["lobby", "wahl", "gewaehlt", "dieb", "amor", "verliebt", "night", "hunter", "day", "vote", "verdict", "erbe", "end"];
+const PHASEN = ["lobby", "karten", "wahl", "gewaehlt", "dieb", "amor", "verliebt", "night", "hunter", "day", "vote", "verdict", "erbe", "end"];
 const MAX_SPIELER = 20;
 
 let raum = null;             // { code, host, neu, unerreichbar }
@@ -655,7 +714,7 @@ let offen = { player: null, action: null };
 // Lokale Bedienung, wird bei jedem Phasenwechsel verworfen.
 let ui = neueUi();
 function neueUi() {
-  return { pick: null, paar: [], heal: false, poison: null };
+  return { pick: null, paar: [], heal: false, poison: null, aufgedeckt: null };
 }
 let rolleSichtbar = false;
 let rolleTimer = null;
@@ -779,7 +838,7 @@ function hostAnwenden(op) {
     } else if (istObjekt(data) && (data.gameId === null || data.gameId === g.gameId)
       && (S.players[id] || Object.keys(S.players).length < MAX_SPIELER)) {
       S.players[id] = {
-        name: einmaligerName(data.name, id), role: rolleGueltig(data.role) ? data.role : null,
+        name: einmaligerName(data.name, id), role: rolleGueltig(data.role) && !mitApp(g) ? data.role : null,
         gameId: data.gameId, n: String(data.n ?? "").slice(0, 12),
       };
     }
@@ -807,8 +866,27 @@ function hostAnwenden(op) {
     if (op.cmd === "hauptmann" && id === S.uid && g.phase === "lobby") {
       S.game = { ...g, hauptmannAn: op.an === true };
     }
+    if (op.cmd === "klang" && id === S.uid && g.phase === "lobby") {
+      S.game = { ...g, klang: op.an === true };
+    }
+    if (op.cmd === "verteilung" && id === S.uid && g.phase === "lobby" && ["karten", "app"].includes(op.art)) {
+      S.game = { ...g, verteilung: op.art };
+      if (op.art === "app") for (const p of Object.values(S.players)) p.role = null;
+    }
+    if (op.cmd === "deck" && id === S.uid && g.phase === "lobby" && mitApp(g)) {
+      const n = lobbySpieler().length;
+      if (op.vorschlag === true) {
+        // Unter 4 Leuten wächst der Vorschlag weiter mit.
+        S.game = { ...g, deck: n < 4 ? null : deckVorschlag(n) };
+      } else if (rolleGueltig(op.rolle) && [1, -1].includes(op.um)) {
+        const deck = deckVon(g, n);
+        S.game = { ...g, deck: { ...deck, [op.rolle]: Math.min(deckMaximum(op.rolle), Math.max(0, deck[op.rolle] + op.um)) } };
+      }
+    }
     if (op.cmd === "start" && g.phase === "lobby") {
-      const spieler = lobbySpieler();
+      const leute = lobbySpieler();
+      const deck = mitApp(g) ? deckVon(g, leute.length) : null;
+      const spieler = deck && !deckHindernis(deck, leute.length) ? verteileKarten(leute, deck) : leute;
       if (!startHindernis(spieler)) {
         S.game = startZustand(g, spieler, spieler.some((p) => p.role === "dieb") ? zieheDiebKarten(spieler) : null);
         S.actions = {};
@@ -958,6 +1036,7 @@ function naechsterEintrag() {
   const nr = ++eintragNr;
   const eintrag = schlange.shift();
   spricht = Boolean(eintrag);
+  klangSenken(spricht);
   if (!eintrag) return;
   const weiter = () => {
     if (nr !== eintragNr) return;
@@ -994,7 +1073,8 @@ function naechsterEintrag() {
       eintragNr++;
       schlange.unshift(eintrag);
       spricht = stimmeFrei = false;
-      render();
+      klangSenken(false);
+      if (raum) render();
     };
     speechSynthesis.speak(u);
   } catch (e) {
@@ -1009,11 +1089,13 @@ function stille() {
   eintragNr++;
   schlange = [];
   spricht = false;
+  klangSenken(false);
   if (kannSprechen()) speechSynthesis.cancel();
 }
 
 // Muss direkt aus einem Tipp heraus laufen, sonst bleibt das iPhone stumm.
 function stimmeEinschalten() {
+  if (klangAn()) klangStarten();
   if (!kannSprechen()) return;
   stimmeFrei = true;
   if (!spricht) {
@@ -1021,6 +1103,186 @@ function stimmeEinschalten() {
     naechsterEintrag();
   }
   render();
+}
+
+// ===== Klangkulisse, nur das Handy des Gastgebers macht Ton =====
+
+const KLANG_NACHT = ["karten", "dieb", "amor", "verliebt", "night"];
+const KLANG_TAG = ["wahl", "gewaehlt", "day", "vote", "verdict", "hunter", "erbe"];
+
+let ton = null;              // { ctx, master, senke, nacht, tag, stimmung }
+let klangProbe = null;       // "nacht" oder "tag" beim Anhören in der Lobby und auf der Probeseite
+let glockenTimer = null;
+let laut = null;
+
+const AudioKlasse = () => globalThis.AudioContext || globalThis.webkitAudioContext;
+const kannKlingen = () => typeof AudioKlasse() === "function";
+const klangAn = () => Boolean(raum?.host && S.game) && S.game.klang !== false && kannKlingen();
+const tonFehlt = () => klangAn() && ton?.ctx.state !== "running";
+
+function lautstaerke() {
+  if (laut === null) {
+    const wert = ablage.lies("klang-laut");
+    laut = typeof wert === "number" && wert >= 0 && wert <= 100 ? wert : 60;
+  }
+  return laut;
+}
+
+// Weiche Rampe, nach der angegebenen Zeit sind etwa 95 Prozent des Wegs geschafft.
+function weich(param, ziel, sekunden) {
+  const t = ton.ctx.currentTime;
+  param.cancelScheduledValues(t);
+  param.setTargetAtTime(ziel, t, sekunden / 3);
+}
+
+function tonBauen() {
+  const ctx = new (AudioKlasse())();
+  const pegel = (wert, ziel) => {
+    const g = ctx.createGain();
+    g.gain.value = wert;
+    g.connect(ziel);
+    return g;
+  };
+  const schwinger = (type, freq, ziel) => {
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.value = freq;
+    o.connect(ziel);
+    o.start();
+  };
+  const filter = (type, freq, q, ziel) => {
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    f.connect(ziel);
+    return f;
+  };
+  const master = pegel(lautstaerke() / 200, ctx.destination);
+  const senke = pegel(spricht ? 0.35 : 1, master);
+  const nacht = pegel(0, senke);
+  const tag = pegel(0, senke);
+
+  const rauschen = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
+  const daten = rauschen.getChannelData(0);
+  for (let i = 0; i < daten.length; i++) daten[i] = Math.random() * 2 - 1;
+  const wind = (staerke, ziel) => {
+    const menge = pegel(staerke, ziel);
+    const band = filter("bandpass", 480, 1.2, menge);
+    const quelle = ctx.createBufferSource();
+    quelle.buffer = rauschen;
+    quelle.loop = true;
+    quelle.connect(band);
+    quelle.start();
+    schwinger("sine", 0.07, pegel(230, band.frequency));
+    schwinger("sine", 0.11, pegel(staerke * 0.6, menge.gain));
+  };
+
+  const tief = filter("lowpass", 300, 0.5, nacht);
+  schwinger("sawtooth", 55, pegel(0.24, tief));
+  schwinger("sawtooth", 55.35, pegel(0.24, tief));
+  schwinger("sawtooth", 82.2, pegel(0.16, tief));
+  // Kleine Handylautsprecher geben die ganz tiefen Töne kaum wieder, darum eine hörbare dunkle Lage darüber.
+  const dunkel = filter("lowpass", 750, 0.7, nacht);
+  schwinger("sawtooth", 110, pegel(0.1, dunkel));
+  schwinger("sawtooth", 130.8, pegel(0.07, dunkel));
+  schwinger("sawtooth", 164.8, pegel(0.06, dunkel));
+  schwinger("sine", 220.6, pegel(0.05, dunkel));
+  wind(0.3, nacht);
+
+  const hell = filter("lowpass", 600, 0.5, tag);
+  schwinger("triangle", 110, pegel(0.25, hell));
+  schwinger("triangle", 110.4, pegel(0.2, hell));
+  schwinger("triangle", 165, pegel(0.2, hell));
+  schwinger("triangle", 220, pegel(0.12, hell));
+  schwinger("sine", 277.2, pegel(0.07, hell));
+  schwinger("sine", 330, pegel(0.07, hell));
+  wind(0.06, tag);
+
+  ctx.onstatechange = () => { if (raum) render(); };
+  ton = { ctx, master, senke, nacht, tag, stimmung: null };
+}
+
+// Muss direkt aus einem Tipp heraus laufen, sonst bleibt der Ton gesperrt.
+function klangStarten() {
+  if (!kannKlingen()) return;
+  try {
+    if (!ton) tonBauen();
+    klangWecken();
+    klangAnpassen();
+  } catch (e) {
+    console.warn(e);
+  }
+}
+
+function klangWecken() {
+  if (ton && ton.ctx.state !== "running") ton.ctx.resume()?.catch((e) => console.warn(e));
+}
+
+// Blendet auf die Stimmung der laufenden Phase über, Lobby und Spielende sind still.
+function klangAnpassen() {
+  const phase = raum && S.game ? S.game.phase : null;
+  if (phase && phase !== "lobby") klangProbe = null;
+  if (!ton) return;
+  const soll = klangProbe || (!klangAn() ? null : KLANG_NACHT.includes(phase) ? "nacht" : KLANG_TAG.includes(phase) ? "tag" : null);
+  if (soll === ton.stimmung) return;
+  ton.stimmung = soll;
+  weich(ton.nacht.gain, soll === "nacht" ? 1 : 0, 3);
+  weich(ton.tag.gain, soll === "tag" ? 1 : 0, 3);
+  clearTimeout(glockenTimer);
+  if (soll === "nacht") glockePlanen();
+}
+
+function glockePlanen() {
+  glockenTimer = setTimeout(() => {
+    if (ton.ctx.state === "running") glocke();
+    glockePlanen();
+  }, 12000 + Math.random() * 18000);
+}
+
+function glocke() {
+  const { ctx, nacht } = ton;
+  const t = ctx.currentTime;
+  for (const [freq, staerke, dauer] of [[147, 0.2, 7], [353, 0.05, 4]]) {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(staerke, t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dauer);
+    o.connect(g);
+    g.connect(nacht);
+    o.start(t);
+    o.stop(t + dauer + 0.1);
+  }
+}
+
+// Während einer Ansage tritt die Kulisse zurück.
+function klangSenken(an) {
+  if (ton) weich(ton.senke.gain, an ? 0.35 : 1, an ? 0.5 : 1.5);
+}
+
+function klangTesten(stimmung) {
+  klangProbe = stimmung;
+  if (stimmung) klangStarten(); else klangAnpassen();
+}
+
+// Regler und Knöpfe zum Anhören, für Lobby und Probeseite.
+function klangBedienung() {
+  const regler = h("input", { type: "range", id: "klang-laut", min: "0", max: "100", step: "1", value: String(lautstaerke()), "data-key": "klang-laut" });
+  regler.addEventListener("input", () => {
+    laut = Number(regler.value);
+    ablage.setze("klang-laut", laut);
+    if (ton) weich(ton.master.gain, laut / 200, 0.2);
+  });
+  return [
+    h("label", { for: "klang-laut" }, "Lautstärke"),
+    regler,
+    knopf("Nacht anhören", () => klangTesten("nacht"), { normal: true }),
+    knopf("Tag anhören", () => klangTesten("tag"), { normal: true }),
+    knopf("Ton aus", () => klangTesten(null), { normal: true }),
+    absatz("Stummschalter am Handy ausschalten, sonst bleibt es still.", "leise"),
+  ];
 }
 
 // ===== Mitspieler =====
@@ -1177,6 +1439,7 @@ function raumVerlassen(text) {
   if (!raum) return;
   if (raum.host) {
     stille();
+    klangProbe = null;
     for (const c of leitungen.values()) sendeAn(c, { t: "ende" });
     ablage.weg("zustand");
   } else {
@@ -1190,6 +1453,7 @@ function raumVerlassen(text) {
   leitungen.clear();
   offen = { player: null, action: null };
   Object.assign(S, { da: false, game: null, players: {}, actions: {} });
+  klangAnpassen();
   wachPlanen(0); // ohne Spiel wird nur die alte Frist gelöscht
   ui = neueUi();
   rolleSichtbar = false;
@@ -1254,6 +1518,7 @@ function nachWechsel(alt) {
   if (alt && alt.gameId !== S.game.gameId) {
     if ($("menue").open) $("menue").close();
   }
+  klangAnpassen();
   render();
 }
 
@@ -1298,13 +1563,16 @@ function render() {
 
   const fokus = document.activeElement?.dataset?.key;
   const inhalt = phase === "lobby"
-    ? (inLobby ? ansichtLobby(ich) : [...(raum.host ? raumTeil() : []), ...erzaehlerTeil(), ...hauptmannTeil(), ...ansichtWartendeLobby()])
+    ? (inLobby ? ansichtLobby(ich) : [...(raum.host ? raumTeil() : []), ...verteilungTeil(), ...erzaehlerTeil(), ...hauptmannTeil(), ...klangTeil(), ...ansichtWartendeLobby()])
     : ansichtSpiel(phase);
   const meineRolle = phase === "lobby" ? (inLobby ? ich.role : null) : spielerIn(S.uid)?.role;
   if (rolleSichtbar && meineRolle === "maedchen" && !$("rolle-knopf").hidden) {
     inhalt.unshift(absatz("Du darfst nachts heimlich blinzeln, wenn die Werwölfe wach sind."));
   }
-  if (raum.host && mitErzaehler(g) && !stimmeFrei) inhalt.unshift(knopf("Stimme einschalten", stimmeEinschalten));
+  const stimmeFehlt = raum.host && mitErzaehler(g) && !stimmeFrei;
+  if (stimmeFehlt || tonFehlt()) {
+    inhalt.unshift(knopf(tonFehlt() ? "Ton einschalten" : "Stimme einschalten", stimmeFehlt ? stimmeEinschalten : klangStarten));
+  }
   $("ansicht").replaceChildren(...inhalt.filter(Boolean));
   if (fokus) {
     $("ansicht").querySelector(`[data-key="${CSS.escape(fokus)}"]`)?.focus({ preventScroll: true });
@@ -1349,7 +1617,7 @@ function renderKopf(phase, inLobby) {
   const rolle = imSpiel ? imSpiel.role : inLobby ? S.players[S.uid].role : null;
   const name = imSpiel ? imSpiel.name : inLobby ? S.players[S.uid].name : null;
   $("mein-name").textContent = name ? sauber(name) : phase === "lobby" ? "Werwolf" : "Zuschauer";
-  $("rolle-knopf").hidden = !rolleGueltig(rolle);
+  $("rolle-knopf").hidden = !rolleGueltig(rolle) || phase === "karten"; // dort deckt jeder erst seine Karte auf
   // In der Phase verliebt steht es schon auf dem Bildschirm, dort bleibt die Kopfzeile bei allen gleich.
   const partner = imSpiel && phase !== "verliebt" ? partnerVon(S.game, S.uid) : null;
   const liebe = partner ? ", verliebt in " + nameVon(partner) : "";
@@ -1388,7 +1656,7 @@ function spielerWahl(leute, aktivId, beiTipp) {
 
 function lobbyListe(spieler) {
   return h("ul", { class: "liste" }, spieler.map((p) =>
-    h("li", {}, h("span", {}, p.name), h("span", {}, p.role ? "✓ eingetragen" : "Rolle fehlt noch"))));
+    h("li", {}, h("span", {}, p.name), h("span", {}, mitApp(S.game) ? "dabei" : p.role ? "✓ eingetragen" : "Rolle fehlt noch"))));
 }
 
 function ansichtWartendeLobby() {
@@ -1473,9 +1741,59 @@ function hauptmannTeil() {
   ];
 }
 
+function klangTeil() {
+  if (!raum.host || !kannKlingen()) return [];
+  const an = klangAn();
+  return [
+    h("h2", {}, "Klangkulisse"),
+    wahl("klang", "Klangkulisse", an, () => {
+      klangProbe = null;
+      if (!an) klangStarten();
+      hostVerarbeite({ t: "cmd", id: S.uid, cmd: "klang", an: !an });
+    }),
+    absatz(an ? "Dein Handy spielt nachts Wind und tiefe Töne, am Tag eine ruhige Stimmung." : "Die Klangkulisse ist aus."),
+    ...(an ? klangBedienung() : []),
+  ];
+}
+
+function verteilungTeil() {
+  const app = mitApp(S.game);
+  const setze = (art) => hostVerarbeite({ t: "cmd", id: S.uid, cmd: "verteilung", art });
+  return [
+    h("h2", {}, "Karten verteilen"),
+    raum.host ? h("div", { class: "auswahl" },
+      wahl("verteilung karten", "Karten am Tisch", !app, () => setze("karten")),
+      wahl("verteilung app", "Die App verteilt", app, () => setze("app"))) : null,
+    absatz(app ? "Die App mischt und verteilt die Karten beim Start." : "Ihr verteilt echte Karten am Tisch und jeder trägt seine Rolle ein."),
+    ...(app ? deckTeil() : []),
+  ];
+}
+
+// Das Kartenset ist öffentlich, ändern darf es nur der Gastgeber.
+function deckTeil() {
+  const n = lobbySpieler().length;
+  const deck = deckVon(S.game, n);
+  const summe = deckKarten(deck).length;
+  const aendere = (daten) => hostVerarbeite({ t: "cmd", id: S.uid, cmd: "deck", ...daten });
+  const stelle = (r, um) => h("button", { type: "button", "data-key": `deck ${r} ${um}`, "aria-label": ROLLEN[r] + (um > 0 ? " mehr" : " weniger"),
+    disabled: um > 0 ? deck[r] >= deckMaximum(r) : deck[r] <= 0, onclick: () => aendere({ rolle: r, um }) }, um > 0 ? "+" : "−");
+  return [
+    h("h2", {}, "Kartenset"),
+    h("ul", { class: "liste deck" }, Object.keys(ROLLEN).filter((r) => raum.host || deck[r] > 0).map((r) =>
+      h("li", {}, h("span", {}, ROLLEN[r]), raum.host
+        ? h("div", { class: "stell" }, stelle(r, -1), h("span", {}, String(deck[r])), stelle(r, 1))
+        : h("span", {}, String(deck[r]))))),
+    absatz(`${summe === 1 ? "1 Karte" : summe + " Karten"} für ${n} Spieler`),
+    n >= 4 && deckHindernis(deck, n) ? h("p", { class: "meldung" }, deckHindernis(deck, n)) : null,
+    raum.host ? knopf("Vorschlag", () => aendere({ vorschlag: true }), { normal: true }) : null,
+    deck.maedchen && !mitErzaehler(S.game) ? absatz("Das Blinzelmädchen ergibt nur mit Erzählerstimme Sinn.") : null,
+  ];
+}
+
 function ansichtLobby(ich) {
   const spieler = lobbySpieler();
-  const hindernis = startHindernis(spieler);
+  const app = mitApp(S.game);
+  const hindernis = app ? deckHindernis(deckVon(S.game, spieler.length), spieler.length) : startHindernis(spieler);
   const hatRolle = rolleGueltig(ich.role);
   const eingetragen = spieler.filter((p) => p.role).length;
   // Summen erst zeigen, wenn sie keine einzelne Karte mehr verraten.
@@ -1486,7 +1804,7 @@ function ansichtLobby(ich) {
 
   const trageEin = (role) => schreibeMich({ name: sauber(ich.name), role, gameId: S.game.gameId });
 
-  const rollenTeil = hatRolle
+  const rollenTeil = app ? [absatz("Die App teilt dir beim Start eine Karte zu.")] : hatRolle
     ? [knopf("Rolle eingetragen, antippen zum Ändern", () => trageEin(null), { normal: true })]
     : [
       absatz("Schau verdeckt auf deine Karte und trag sie hier ein."),
@@ -1496,12 +1814,13 @@ function ansichtLobby(ich) {
 
   return [
     ...raumTeil(),
+    ...verteilungTeil(),
     h("h1", {}, "Deine Karte"),
     ...rollenTeil,
-    absatz("Karten aus Erweiterungen bitte vor dem Austeilen aussortieren.", "leise"),
+    app ? null : absatz("Karten aus Erweiterungen bitte vor dem Austeilen aussortieren.", "leise"),
     h("h2", {}, spieler.length === 1 ? "1 Spieler" : spieler.length + " Spieler"),
     lobbyListe(spieler),
-    absatz(`${eingetragen} von ${spieler.length} haben ihre Rolle eingetragen`),
+    app ? null : absatz(`${eingetragen} von ${spieler.length} haben ihre Rolle eingetragen`),
     summen.length ? h("h2", {}, "Karten im Spiel") : null,
     summen.length ? h("ul", { class: "liste" }, summen.map((x) =>
       h("li", {}, h("span", {}, x.r === "wolf" && x.n > 1 ? "Werwölfe" : ROLLEN[x.r]), h("span", {}, String(x.n))))) : null,
@@ -1509,10 +1828,12 @@ function ansichtLobby(ich) {
       ? absatz("Das Blinzelmädchen ergibt nur mit Erzählerstimme Sinn.") : null,
     ...erzaehlerTeil(),
     ...hauptmannTeil(),
-    absatz(hindernis || "Stimmen die Summen mit euren Karten überein? Dann kann es losgehen.", "leise"),
+    ...klangTeil(),
+    absatz(hindernis || (app ? "Alles bereit, es kann losgehen." : "Stimmen die Summen mit euren Karten überein? Dann kann es losgehen."), "leise"),
     knopf("Spiel starten", () => {
       // Der Tipp auf Start schaltet die Stimme auf dem Handy des Gastgebers gleich mit frei.
       if (raum.host && mitErzaehler(S.game) && kannSprechen()) stimmeFrei = true;
+      if (klangAn()) klangStarten();
       befehl("start");
     }, { aus: Boolean(hindernis) }),
   ];
@@ -1571,6 +1892,12 @@ function ansichtSpiel(phase) {
   if (phase !== "end" && ich && !lebtIch) hinweis = absatz("Du bist tot, bitte nichts mehr verraten.", "ergebnis");
 
   switch (phase) {
+    case "karten": {
+      const { n, von } = standText();
+      return [h("h1", {}, "Deine Karte"), hinweis, ...(lebtIch ? karteAufdecken(ich) : []),
+        absatz(`${n} von ${von} haben ihre Karte gesehen`, "leise")];
+    }
+
     case "wahl":
       return [h("h1", {}, "Hauptmannwahl"), hinweis, absatz("Wählt euren Hauptmann. Seine Stimme entscheidet bei Gleichstand."),
         ...(lebtIch ? hauptmannWahl() : []), gewaehltText()];
@@ -1638,7 +1965,7 @@ function ansichtSpiel(phase) {
         h("ul", { class: "liste" }, g.roster.map((p) => h("li", {}, h("span", {}, sauber(p.name)), h("span", {},
           rollenName(p.role) + (p.id === g.diebId ? " (war Dieb)" : "") + (partnerVon(g, p.id) ? " (verliebt)" : "") + (p.id === g.hauptmann ? " (Hauptmann)" : ""))))),
         ...stimmenListe(),
-        absatz("Mischt die Karten neu, bevor ihr weiterspielt.", "leise"),
+        absatz(mitApp(g) ? "In der nächsten Runde verteilt die App neue Karten." : "Mischt die Karten neu, bevor ihr weiterspielt.", "leise"),
         knopf("Neue Runde", () => befehl("neueRunde"))];
   }
 }
@@ -1756,8 +2083,9 @@ const KARTEN_MOTIV = {
   amor: '<circle cx="80.5" cy="47.0" r="0.8"/><circle cx="79.5" cy="54.9" r="0.8"/><circle cx="76.4" cy="62.2" r="0.8"/><circle cx="71.6" cy="68.6" r="0.8"/><circle cx="65.2" cy="73.4" r="0.8"/><circle cx="57.9" cy="76.5" r="0.8"/><circle cx="50.0" cy="77.5" r="0.8"/><circle cx="42.1" cy="76.5" r="0.8"/><circle cx="34.8" cy="73.4" r="0.8"/><circle cx="28.4" cy="68.6" r="0.8"/><circle cx="23.6" cy="62.2" r="0.8"/><circle cx="20.5" cy="54.9" r="0.8"/><circle cx="19.5" cy="47.0" r="0.8"/><circle cx="20.5" cy="39.1" r="0.8"/><circle cx="23.6" cy="31.8" r="0.8"/><circle cx="28.4" cy="25.4" r="0.8"/><circle cx="34.7" cy="20.6" r="0.8"/><circle cx="42.1" cy="17.5" r="0.8"/><circle cx="50.0" cy="16.5" r="0.8"/><circle cx="57.9" cy="17.5" r="0.8"/><circle cx="65.2" cy="20.6" r="0.8"/><circle cx="71.6" cy="25.4" r="0.8"/><circle cx="76.4" cy="31.7" r="0.8"/><circle cx="79.5" cy="39.1" r="0.8"/><path d="M50 70C31 57 27 47 27 40a11.5 11.5 0 0 1 23-4 11.5 11.5 0 0 1 23 4c0 7-4 17-23 30z"/><path class="schatten" d="M22 68L78 28"/><path class="fein2" d="M22 68L78 28"/><path d="M82 25l-12 2 8 9z"/><path d="M18 71l3-7 1 4 4 0zM24 73l4-6 0 4 4 1z"/>',
   jaeger: '<circle cx="80.5" cy="47.0" r="0.8"/><circle cx="79.5" cy="54.9" r="0.8"/><circle cx="76.4" cy="62.2" r="0.8"/><circle cx="71.6" cy="68.6" r="0.8"/><circle cx="65.2" cy="73.4" r="0.8"/><circle cx="57.9" cy="76.5" r="0.8"/><circle cx="50.0" cy="77.5" r="0.8"/><circle cx="42.1" cy="76.5" r="0.8"/><circle cx="34.8" cy="73.4" r="0.8"/><circle cx="28.4" cy="68.6" r="0.8"/><circle cx="23.6" cy="62.2" r="0.8"/><circle cx="20.5" cy="54.9" r="0.8"/><circle cx="19.5" cy="47.0" r="0.8"/><circle cx="20.5" cy="39.1" r="0.8"/><circle cx="23.6" cy="31.8" r="0.8"/><circle cx="28.4" cy="25.4" r="0.8"/><circle cx="34.7" cy="20.6" r="0.8"/><circle cx="42.1" cy="17.5" r="0.8"/><circle cx="50.0" cy="16.5" r="0.8"/><circle cx="57.9" cy="17.5" r="0.8"/><circle cx="65.2" cy="20.6" r="0.8"/><circle cx="71.6" cy="25.4" r="0.8"/><circle cx="76.4" cy="31.7" r="0.8"/><circle cx="79.5" cy="39.1" r="0.8"/><circle class="linie" cx="50" cy="46" r="19"/><circle class="fein" cx="50" cy="46" r="10"/><path class="linie" d="M50 20v14M50 58v14M24 46h14M62 46h14"/><circle cx="50" cy="46" r="3"/>',
   maedchen: '<circle cx="80.5" cy="47.0" r="0.8"/><circle cx="79.5" cy="54.9" r="0.8"/><circle cx="76.4" cy="62.2" r="0.8"/><circle cx="71.6" cy="68.6" r="0.8"/><circle cx="65.2" cy="73.4" r="0.8"/><circle cx="57.9" cy="76.5" r="0.8"/><circle cx="50.0" cy="77.5" r="0.8"/><circle cx="42.1" cy="76.5" r="0.8"/><circle cx="34.8" cy="73.4" r="0.8"/><circle cx="28.4" cy="68.6" r="0.8"/><circle cx="23.6" cy="62.2" r="0.8"/><circle cx="20.5" cy="54.9" r="0.8"/><circle cx="19.5" cy="47.0" r="0.8"/><circle cx="20.5" cy="39.1" r="0.8"/><circle cx="23.6" cy="31.8" r="0.8"/><circle cx="28.4" cy="25.4" r="0.8"/><circle cx="34.7" cy="20.6" r="0.8"/><circle cx="42.1" cy="17.5" r="0.8"/><circle cx="50.0" cy="16.5" r="0.8"/><circle cx="57.9" cy="17.5" r="0.8"/><circle cx="65.2" cy="20.6" r="0.8"/><circle cx="71.6" cy="25.4" r="0.8"/><circle cx="76.4" cy="31.7" r="0.8"/><circle cx="79.5" cy="39.1" r="0.8"/><path class="linie" d="M34 74V40a16 16 0 0 1 32 0v34z"/><circle cx="50" cy="46" r="6.5"/><path d="M46 50h8l4 16H42z"/><circle cx="50" cy="30" r="1.4"/>',
+  dieb: '<circle cx="80.5" cy="47.0" r="0.8"/><circle cx="79.5" cy="54.9" r="0.8"/><circle cx="76.4" cy="62.2" r="0.8"/><circle cx="71.6" cy="68.6" r="0.8"/><circle cx="65.2" cy="73.4" r="0.8"/><circle cx="57.9" cy="76.5" r="0.8"/><circle cx="50.0" cy="77.5" r="0.8"/><circle cx="42.1" cy="76.5" r="0.8"/><circle cx="34.8" cy="73.4" r="0.8"/><circle cx="28.4" cy="68.6" r="0.8"/><circle cx="23.6" cy="62.2" r="0.8"/><circle cx="20.5" cy="54.9" r="0.8"/><circle cx="19.5" cy="47.0" r="0.8"/><circle cx="20.5" cy="39.1" r="0.8"/><circle cx="23.6" cy="31.8" r="0.8"/><circle cx="28.4" cy="25.4" r="0.8"/><circle cx="34.7" cy="20.6" r="0.8"/><circle cx="42.1" cy="17.5" r="0.8"/><circle cx="50.0" cy="16.5" r="0.8"/><circle cx="57.9" cy="17.5" r="0.8"/><circle cx="65.2" cy="20.6" r="0.8"/><circle cx="71.6" cy="25.4" r="0.8"/><circle cx="76.4" cy="31.7" r="0.8"/><circle cx="79.5" cy="39.1" r="0.8"/><circle cx="50" cy="34" r="12"/><circle class="loch" cx="50" cy="34" r="6.5"/><rect x="47.4" y="44" width="5.2" height="28" rx="1"/><rect x="51" y="58" width="11" height="4.6" rx=".8"/><rect x="51" y="66" width="8" height="4.6" rx=".8"/>',
 };
-const KARTEN_TITEL = { dorf: "Dorfbewohner", wolf: "Werwolf", seherin: "Seherin", hexe: "Hexe", amor: "Amor", jaeger: "Jäger", maedchen: "Mädchen" };
+const KARTEN_TITEL = { dorf: "Dorfbewohner", wolf: "Werwolf", seherin: "Seherin", hexe: "Hexe", amor: "Amor", jaeger: "Jäger", maedchen: "Mädchen", dieb: "Dieb" };
 
 function kartenSeite(klasse, motiv) {
   const el = h("span", { class: "kseite " + klasse });
@@ -1766,6 +2094,31 @@ function kartenSeite(klasse, motiv) {
     + `<g class="motiv">${KARTEN_MOTIV[motiv] || KARTEN_MOTIV.dorf}</g>${titel}</svg>`;
   return el;
 }
+
+// Die App hat verteilt, jeder deckt seine eigene Karte einmal auf.
+function karteAufdecken(ich) {
+  if (meineAktion()?.done) return [absatz("Du hast deine Karte gesehen. Leg das Handy verdeckt hin und warte auf die anderen.")];
+  const hinweis = absatz("Halte dein Handy verdeckt, damit niemand mitlesen kann.", "leise");
+  const rueck = kartenSeite("hinten", "back");
+  if (ui.aufgedeckt === null) {
+    return [hinweis, absatz("Tipp die Karte an, um sie aufzudecken."),
+      h("div", { class: "karten eine" }, h("button", { type: "button", class: "karte", "aria-label": "Verdeckte Karte", "data-key": "karte",
+        onclick: () => { ui.aufgedeckt = Date.now(); render(); } }, h("span", { class: "innen" }, rueck)))];
+  }
+  // Wird während der Drehung neu gezeichnet, läuft sie an derselben Stelle weiter.
+  const seit = Date.now() - ui.aufgedeckt;
+  const rolle = rollenName(ich.role);
+  const rudel = S.game.roster.filter((p) => p.role === "wolf" && p.id !== S.uid).map((p) => sauber(p.name));
+  return [hinweis,
+    h("div", { class: "karten eine" }, h("div", { class: "karte " + (seit < 900 ? "dreht" : "offen"), role: "img", "aria-label": "Deine Karte, " + rolle },
+      h("span", { class: "innen", style: `animation-delay:-${seit}ms` }, rueck, kartenSeite("vorn", ich.role)))),
+    h("p", { class: "ergebnis" }, `Du bist ${rolle}.`),
+    ich.role !== "wolf" ? null : absatz(!rudel.length ? "Du bist der einzige Werwolf."
+      : rudel.length === 1 ? `Der andere Werwolf ist ${rudel[0]}.`
+        : `Die anderen Werwölfe sind ${rudel.slice(0, -1).join(", ")} und ${rudel.at(-1)}.`),
+    knopf("Gesehen", () => schreibeAktion({ done: true }))];
+}
+
 let diebGedreht = null;      // Kennung der Karte, deren Drehung schon gezeigt wurde
 
 function diebAktion() {
@@ -1839,7 +2192,7 @@ function menueZeigen(frage) {
   if (frage === "lobby") {
     inhalt = [
       h("h2", {}, lobby ? "Lobby wirklich leeren?" : "Spiel wirklich abbrechen?"),
-      absatz("Das gilt für alle am Tisch. Danach trägt jeder seine Rolle neu ein."),
+      absatz("Das gilt für alle am Tisch. " + (mitApp(S.game) ? "Danach verteilt die App beim Start neue Karten." : "Danach trägt jeder seine Rolle neu ein.")),
       knopf(lobby ? "Ja, leeren" : "Ja, abbrechen", () => { zu(); befehl(lobby ? "lobbyLeeren" : "abbrechen"); }),
       knopf("Nein, zurück", zu, { normal: true }),
     ];
@@ -1911,6 +2264,7 @@ function start() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     if (wachGewollt) wachBleiben();
+    klangWecken();
     takt();
   });
 
@@ -1969,7 +2323,7 @@ function start() {
 
 // Probe ohne Raum und Mitspieler, erreichbar über ?probe=dieb in der Adresse.
 function probeDieb() {
-  const alle = Object.keys(KARTEN_TITEL);
+  const alle = Object.keys(KARTEN_TITEL).filter((r) => r !== "dieb");
   const seite = document.querySelector(".seite");
   const zeige = () => {
     const topf = [...alle];
@@ -1990,15 +2344,37 @@ function probeDieb() {
         karten,
         pick === null ? "" : h("p", { class: "ergebnis" }, `Du bist jetzt ${rollenName(zwei[pick])}.`),
         h("button", { type: "button", class: "wichtig", style: "margin-top:16px", onclick: zeige }, "Neue Karten ziehen"),
-        h("p", { class: "leise", style: "margin-top:16px" }, "Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst."));
+        h("p", { class: "leise", style: "margin-top:16px" }, "Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst."),
+        h("p", { style: "margin-top:16px" }, h("a", { href: "?probe=klang" }, "Zur Probe für die Klangkulisse")));
     };
     male();
   };
   zeige();
 }
 
+// Klangprobe ohne Raum, erreichbar über ?probe=klang in der Adresse.
+function probeKlang() {
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) klangWecken(); });
+  const ansage = () => {
+    klangWecken();
+    if (!spricht) einreihen([{ text: "Es wird Nacht. Alle schließen die Augen." }]);
+  };
+  const inhalt = [
+    h("h1", {}, "Probe für die Klangkulisse"),
+    absatz("Das ist nur eine Hörprobe ohne Spiel.", "leise"),
+    ...(kannKlingen() ? klangBedienung() : [absatz("Dieser Browser kann keine Klangkulisse abspielen.")]),
+    kannSprechen() ? knopf("Ansage testen", ansage) : absatz("Dieses Handy kann nicht sprechen."),
+    absatz("Starte zuerst Nacht oder Tag, dann hörst du, wie die Kulisse bei der Ansage leiser wird.", "leise"),
+    h("p", {}, h("a", { href: "?probe=dieb" }, "Zur Probe für den Dieb")),
+    absatz("Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst.", "leise"),
+  ];
+  document.querySelector(".seite").replaceChildren(h("div", { class: "stapel", style: "padding-top:16px" }, inhalt));
+}
+
 if (typeof document !== "undefined") {
-  if (new URLSearchParams(location.search).get("probe") === "dieb") probeDieb();
+  const probe = new URLSearchParams(location.search).get("probe");
+  if (probe === "dieb") probeDieb();
+  else if (probe === "klang") probeKlang();
   else start();
 }
 </script>
