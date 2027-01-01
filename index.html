@@ -195,7 +195,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script>
 // Bei jeder Änderung an der Datei die letzte Stelle um eins erhöhen (0.27, 0.28 usw.), damit man am Handy sieht, ob das Update angekommen ist.
-const FASSUNG = "Fassung 0.28";
+const FASSUNG = "Fassung 0.29";
 if (typeof document !== "undefined") {
   const zeigeFassung = () => document.querySelectorAll(".fassung").forEach((el) => { el.textContent = FASSUNG; });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", zeigeFassung); else zeigeFassung();
@@ -343,11 +343,22 @@ function deckHindernis(deck, spielerzahl) {
   return startHindernis(karten.map((role) => ({ role })));
 }
 
+// Ganze Zufallszahl von 0 bis n minus 1 aus der Zufallsquelle des Betriebssystems, ohne Schieflage.
+// Fehlt sie, springt der eingebaute Generator des Browsers ein.
+function wuerfel(n) {
+  const quelle = typeof crypto !== "undefined" && crypto.getRandomValues ? crypto : null;
+  if (!quelle || n <= 1) return Math.floor(Math.random() * Math.max(1, n));
+  const grenze = Math.floor(4294967296 / n) * n;
+  const feld = new Uint32Array(1);
+  do quelle.getRandomValues(feld); while (feld[0] >= grenze);
+  return feld[0] % n;
+}
+
 // Mischt das Kartenset und gibt jedem eine Karte. Nur der Gastgeber ruft das beim Start auf, nextState bleibt rein.
 function verteileKarten(spieler, deck) {
   const topf = deckKarten(deck);
   for (let i = topf.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = wuerfel(i + 1);
     [topf[i], topf[j]] = [topf[j], topf[i]];
   }
   return spieler.map((p, i) => ({ ...p, role: topf[i] }));
@@ -400,7 +411,7 @@ function zieheDiebKarten(spieler) {
   const woelfe = spieler.filter((p) => p.role === "wolf").length;
   if (woelfe < maxWoelfe(spieler.length) && (woelfe + 1) * 2 < spieler.length) topf.push("wolf");
   if (topf.length === 1) return ["dorf", "dorf"];
-  const zieh = () => topf.splice(Math.floor(Math.random() * topf.length), 1)[0];
+  const zieh = () => topf.splice(wuerfel(topf.length), 1)[0];
   return [zieh(), zieh()];
 }
 
@@ -2409,7 +2420,7 @@ const botPlan = new Map();   // Bot-ID zu { kennung, ab }
 function gemischt(liste) {
   const neu = [...liste];
   for (let i = neu.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = wuerfel(i + 1);
     [neu[i], neu[j]] = [neu[j], neu[i]];
   }
   return neu;
@@ -2623,7 +2634,7 @@ function botAufgabe(id, z) {
   if (g.phase === "vote") return waehle(() => botStimme(id, z));
   if (g.phase === "hunter") return waehle(() => spitzeVon(leben, (p) => verdacht(id, p.id, z)));
   if (g.phase === "erbe") return waehle(() => botErbe(id, z));
-  if (g.phase === "dieb") return waehle(() => (Math.random() < 0.5 ? "0" : "1"));
+  if (g.phase === "dieb") return waehle(() => String(wuerfel(2)));
   if (g.phase === "amor") {
     return { was: "paar", tu: () => { const [x, y] = gemischt(leben); return { pick: x.id, pick2: y.id, done: true }; } };
   }
