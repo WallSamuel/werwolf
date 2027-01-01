@@ -224,7 +224,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script>
 // Bei jeder Änderung an der Datei die letzte Stelle um eins erhöhen (0.27, 0.28 usw.), damit man am Handy sieht, ob das Update angekommen ist.
-const FASSUNG = "Fassung 0.29";
+const FASSUNG = "Fassung 0.30";
 if (typeof document !== "undefined") {
   const zeigeFassung = () => document.querySelectorAll(".fassung").forEach((el) => { el.textContent = FASSUNG; });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", zeigeFassung); else zeigeFassung();
@@ -421,7 +421,7 @@ function losEntscheid(gameId, ids) {
   return sortiert[streuwert(gameId + "/" + sortiert.join("/")) % sortiert.length];
 }
 
-// Beginn der ersten Nacht, zuerst wählt der Dieb, dann Amor. Nach der Wahl des Diebs ist keiner mehr im roster.
+// Beginn der ersten Nacht, zuerst stiehlt der Dieb, dann wählt Amor. Nach dem Diebstahl ist kein Dieb mehr im roster.
 function ersteNacht(game) {
   const phase = ["dieb", "amor"].find((r) => game.roster.some((p) => p.role === r)) || "night";
   return { phase, nightStep: phase === "night" ? ersterSchritt(game) : null };
@@ -433,24 +433,8 @@ const nachKarten = (game) => (mitHauptmann(game) ? { phase: "wahl" } : ersteNach
 
 const maxWoelfe = (spielerzahl) => (spielerzahl <= 11 ? 2 : spielerzahl <= 17 ? 3 : 4);
 
-// Zieht die zwei Karten für den Dieb. Nur der Gastgeber ruft das beim Start auf, nextState bleibt rein.
-function zieheDiebKarten(spieler) {
-  const topf = ["dorf", ...SONDERROLLEN.filter((r) => !spieler.some((p) => p.role === r))];
-  // Werwolf nur, wenn die Wölfe danach innerhalb der Grenze und weiter in der Minderheit sind.
-  const woelfe = spieler.filter((p) => p.role === "wolf").length;
-  if (woelfe < maxWoelfe(spieler.length) && (woelfe + 1) * 2 < spieler.length) topf.push("wolf");
-  if (topf.length === 1) return ["dorf", "dorf"];
-  const zieh = () => topf.splice(wuerfel(topf.length), 1)[0];
-  return [zieh(), zieh()];
-}
-
-const diebWahlGueltig = (pick) => pick === "0" || pick === "1";
-
-// Die Rolle hinter der getippten Karte, fehlt sie im Spielstand, ist es ein Dorfbewohner.
-function diebKarte(game, pick) {
-  const rolle = game.diebKarten?.[Number(pick)];
-  return rolleGueltig(rolle) && rolle !== "dieb" ? rolle : "dorf";
-}
+// Der Mitspieler, dem der Dieb die Karte stiehlt, oder null, solange die Wahl nicht gilt.
+const diebOpfer = (game, pick) => lebende(game).find((p) => p.id === pick && p.role !== "dieb") || null;
 
 const ANSAGE_BEGINN = {
   wolves: "Die Werwölfe erwachen und wählen ihr Opfer.",
@@ -494,17 +478,20 @@ function ansagen(alt, neu) {
   if (neu.phase === "dieb" && alt.phase !== "dieb") {
     sag("Es wird Nacht. Alle schließen die Augen.");
     pause(3000);
-    rufe("Der Dieb erwacht und zieht eine der beiden Karten.");
+    rufe("Der Dieb erwacht und stiehlt einem Mitspieler die Karte.");
   }
-  if (alt.phase === "dieb" && neu.phase !== "dieb") {
+  if (alt.phase === "dieb" && neu.phase === "beklaut") {
     sag("Der Dieb schläft wieder ein.");
     pause(2000);
+    sag("Jetzt öffnen alle kurz die Augen und schauen verdeckt auf ihr eigenes Handy. Dort steht, ob der Dieb eure Karte gestohlen hat. Tippt dann auf Gesehen.");
   }
+  // Nach beklaut und verliebt ist es schon Nacht, dort waren die Augen nur kurz offen.
+  const augenZu = () => {
+    sag(["beklaut", "verliebt"].includes(alt.phase) ? "Alle schließen wieder die Augen." : "Es wird Nacht. Alle schließen die Augen.");
+    pause(3000);
+  };
   if (neu.phase === "amor" && alt.phase !== "amor") {
-    if (alt.phase !== "dieb") {
-      sag("Es wird Nacht. Alle schließen die Augen.");
-      pause(3000);
-    }
+    augenZu();
     rufe("Amor erwacht und wählt zwei Verliebte.");
   }
   if (alt.phase === "amor" && neu.phase === "verliebt") {
@@ -512,10 +499,7 @@ function ansagen(alt, neu) {
     pause(2000);
     sag("Jetzt öffnen alle kurz die Augen und schauen verdeckt auf ihr eigenes Handy. Dort steht, ob ihr verliebt seid. Tippt dann auf Gesehen.");
   }
-  if (jetzt && !vorher && alt.phase !== "dieb") {
-    sag(alt.phase === "verliebt" ? "Alle schließen wieder die Augen." : "Es wird Nacht. Alle schließen die Augen.");
-    pause(3000);
-  }
+  if (jetzt && !vorher) augenZu();
   if (vorher && vorher !== jetzt) {
     sag(ANSAGE_ENDE[vorher]);
     pause(2000);
@@ -651,9 +635,14 @@ function nextState(game, actions) {
   if (game.phase === "dieb") {
     const dieb = leben.find((p) => p.role === "dieb");
     const a = dieb ? aktion(dieb.id) : null;
-    if (dieb && (!a?.done || !diebWahlGueltig(a.pick))) return null;
-    const roster = game.roster.map((p) => (p === dieb ? { ...p, role: diebKarte(game, a.pick) } : p));
-    return { ...game, roster, diebId: dieb?.id ?? null, step: game.step + 1, ...ersteNacht({ ...game, roster }) };
+    const opfer = diebOpfer(game, a?.pick);
+    if (!a?.done || !opfer) return null;
+    const roster = game.roster.map((p) => (p === dieb ? { ...p, role: opfer.role } : p === opfer ? { ...p, role: "dorf" } : p));
+    return { ...game, phase: "beklaut", step: game.step + 1, roster, dieb: { id: dieb.id, opfer: opfer.id, rolle: opfer.role } };
+  }
+
+  if (game.phase === "beklaut") {
+    return alle ? { ...game, ...ersteNacht(game), step: game.step + 1 } : null;
   }
 
   if (game.phase === "amor") {
@@ -726,17 +715,17 @@ function lobbyZustand(vorher) {
     roster: [], dead: {}, healUsed: false, poisonUsed: false, report: null, lovers: [], winner: null,
     erzaehler: vorher?.erzaehler !== false, nightStep: null,
     hauptmannAn: vorher?.hauptmannAn !== false, hauptmann: null, erbe: null, wach: null,
-    hunter: null, diebKarten: null, diebId: null, ...einstellungen(vorher),
+    hunter: null, dieb: null, ...einstellungen(vorher),
   };
 }
 
-function startZustand(game, spieler, diebKarten = null) {
+function startZustand(game, spieler) {
   const roster = spieler
     .map((p) => ({ id: p.id, name: p.name, role: p.role, ...(p.bot ? { bot: true } : {}) }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const neu = {
     ...lobbyZustand(null), gameId: game.gameId, step: game.step + 1, round: 1, roster,
-    erzaehler: mitErzaehler(game), hauptmannAn: mitHauptmann(game), diebKarten, ...einstellungen(game),
+    erzaehler: mitErzaehler(game), hauptmannAn: mitHauptmann(game), ...einstellungen(game),
   };
   return { ...neu, ...(mitApp(game) ? { phase: "karten" } : nachKarten(neu)) };
 }
@@ -768,7 +757,7 @@ const PROBESPIEL = typeof location !== "undefined" && new URLSearchParams(locati
 
 const PRAEFIX = "werwolf-raum-";
 const BUCHSTABEN = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-const PHASEN = ["lobby", "karten", "wahl", "gewaehlt", "dieb", "amor", "verliebt", "night", "hunter", "day", "vote", "verdict", "erbe", "end"];
+const PHASEN = ["lobby", "karten", "wahl", "gewaehlt", "dieb", "beklaut", "amor", "verliebt", "night", "hunter", "day", "vote", "verdict", "erbe", "end"];
 const MAX_SPIELER = 20;
 
 let raum = null;             // { code, host, neu, unerreichbar }, im Probespiel zusätzlich probe
@@ -872,6 +861,7 @@ function zustandGueltig(z) {
     && (g.hauptmann === undefined || g.hauptmann === null || typeof g.hauptmann === "string")
     && ["erbe", "hunter"].every((x) => g.phase !== x
       || (istObjekt(g[x]) && typeof g[x].id === "string" && ["day", "verdict"].includes(g[x].next)))
+    && (!g.dieb || (istObjekt(g.dieb) && ["id", "opfer", "rolle"].every((x) => typeof g.dieb[x] === "string")))
     && (!g.worte || (Array.isArray(g.worte) && g.worte.every(istObjekt)))
     && istObjekt(g.dead) && (g.report === null || (istObjekt(g.report) && Array.isArray(g.report.deaths)))
     && Object.values(z.players).every(istObjekt) && Object.values(z.actions).every(istObjekt);
@@ -927,8 +917,8 @@ function hostAnwenden(op) {
     && darfHandeln(g, id)) {
     const ziel = (x) => (typeof x === "string" ? x.slice(0, 12) : null);
     let pick = ziel(data.pick);
-    // Beim Dieb gilt der erste Tipp, danach lässt sich die Karte nicht mehr wechseln.
-    if (g.phase === "dieb") pick = [gueltigeAktion(g, S.actions, id)?.pick, pick].find(diebWahlGueltig) ?? null;
+    // Beim Dieb gilt die erste Wahl, danach lässt sich der Bestohlene nicht mehr wechseln.
+    if (g.phase === "dieb") pick = [gueltigeAktion(g, S.actions, id)?.pick, pick].find((x) => diebOpfer(g, x)) ?? null;
     // Abstimmung und Schuss zählen nur als abgegeben, wenn sie einem lebenden Spieler gelten.
     const wahlFehlt = g.phase === "dieb" ? pick === null
       : ["vote", "hunter"].includes(g.phase) && !lebende(g).some((p) => p.id === pick);
@@ -973,7 +963,7 @@ function hostAnwenden(op) {
       const spieler = deck && !deckHindernis(deck, leute.length) ? verteileKarten(leute, deck) : leute;
       if (raum.probe && deck) probeRolleGeben(spieler);
       if (!startHindernis(spieler)) {
-        S.game = startZustand(g, spieler, spieler.some((p) => p.role === "dieb") ? zieheDiebKarten(spieler) : null);
+        S.game = startZustand(g, spieler);
         S.actions = {};
         S.log = leeresLog();
       }
@@ -2388,7 +2378,7 @@ function nachfolgerText() {
 function ansichtSpiel(phase) {
   const g = S.game;
   if (["dieb", "amor"].includes(phase) && !istDran(g, S.uid) && !mitErzaehler(g)) {
-    return [h("h1", {}, "Nacht 1"), absatz(phase === "dieb" ? "Der Dieb wählt seine Karte." : "Amor wählt die Verliebten.")];
+    return [h("h1", {}, "Nacht 1"), absatz(phase === "dieb" ? "Der Dieb stiehlt eine Karte." : "Amor wählt die Verliebten.")];
   }
   if (!istDran(g, S.uid)) return [h("h1", { class: "augen-zu" }, "Augen zu")];
   const ich = spielerIn(S.uid);
@@ -2432,6 +2422,9 @@ function ansichtSpiel(phase) {
     case "dieb":
       return [h("h1", {}, "Nacht 1"), ...diebAktion()];
 
+    case "beklaut":
+      return [h("h1", {}, "Ist deine Karte noch da?"), hinweis, ...(lebtIch ? beklautAktion() : [fertigText()])];
+
     case "amor":
       return [h("h1", {}, "Nacht 1"), ...amorAktion()];
 
@@ -2468,7 +2461,7 @@ function ansichtSpiel(phase) {
         toteListe(), stichText(),
         h("h2", {}, "Alle Rollen"),
         h("ul", { class: "liste" }, g.roster.map((p) => h("li", {}, h("span", {}, anzeigeName(p)), h("span", {},
-          rollenName(p.role) + (p.id === g.diebId ? " (war Dieb)" : "") + (partnerVon(g, p.id) ? " (verliebt)" : "") + (p.id === g.hauptmann ? " (Hauptmann)" : ""))))),
+          rollenName(p.role) + (p.id === g.dieb?.id ? " (war Dieb)" : p.id === g.dieb?.opfer ? ` (bestohlen, war ${rollenName(g.dieb.rolle)})` : "") + (partnerVon(g, p.id) ? " (verliebt)" : "") + (p.id === g.hauptmann ? " (Hauptmann)" : ""))))),
         ...stimmenListe(),
         absatz(mitApp(g) ? "In der nächsten Runde verteilt die App neue Karten." : "Mischt die Karten neu, bevor ihr weiterspielt.", "leise"),
         knopf("Neue Runde", () => befehl("neueRunde"))];
@@ -2583,7 +2576,6 @@ function letzteWahl(frage, bestaetigen) {
     knopf(bestaetigen, () => schreibeAktion({ pick: ui.pick, done: true }), { aus: !ui.pick })];
 }
 
-// Blinde Wahl, die Rolle kommt erst nach dem Tipp und nur für die getippte Karte ins Dokument.
 // Eigene gezeichnete Karten im Stil der App (Dorf bei Nacht). Nur feste Zeichenketten, keine Spielerdaten.
 const KARTEN_MOTIV = {
   back: '<circle cx="50" cy="42" r="19"/><circle class="loch" cx="43" cy="36" r="3.2"/><circle class="loch" cx="56" cy="44" r="2.2"/><circle class="loch" cx="47" cy="49" r="1.6"/><circle cx="23.4" cy="37.3" r="0.7"/><circle cx="25.5" cy="30.6" r="1.1"/><circle cx="29.3" cy="24.6" r="0.7"/><circle cx="34.5" cy="19.9" r="1.1"/><circle cx="40.8" cy="16.6" r="0.7"/><circle cx="47.6" cy="15.1" r="1.1"/><circle cx="54.7" cy="15.4" r="0.7"/><circle cx="61.4" cy="17.5" r="1.1"/><circle cx="67.4" cy="21.3" r="0.7"/><circle cx="72.1" cy="26.5" r="1.1"/><circle cx="75.4" cy="32.8" r="0.7"/><path class="baum" d="M22.0 54.0L26.1 65.7H17.9ZM22.0 60.5L28.0 72.7H16.0ZM22.0 67.0L29.5 80.0H14.5ZM21.0 80.0h2v3h-2z"/><path class="baum" d="M36.0 44.0L41.0 60.2H31.1ZM36.0 53.0L43.2 69.9H28.8ZM36.0 62.0L45.0 80.0H27.0ZM35.0 80.0h2v3h-2z"/><path class="baum" d="M51.0 51.0L55.4 64.0H46.6ZM51.0 58.2L57.4 71.9H44.6ZM51.0 65.5L59.0 80.0H43.0ZM50.0 80.0h2v3h-2z"/><path class="baum" d="M65.0 41.0L70.2 58.5H59.8ZM65.0 50.8L72.6 69.1H57.4ZM65.0 60.5L74.5 80.0H55.5ZM64.0 80.0h2v3h-2z"/><path class="baum" d="M80.0 55.0L83.8 66.2H76.2ZM80.0 61.2L85.6 73.0H74.4ZM80.0 67.5L87.0 80.0H73.0ZM79.0 80.0h2v3h-2z"/><path d="M14 83h72v1.4H14z"/><path d="M50 88.2l1.8 1.8-1.8 1.8-1.8-1.8z"/><path d="M14 12.4l1.6 1.6-1.6 1.6-1.6-1.6z"/><path d="M86 12.4l1.6 1.6-1.6 1.6-1.6-1.6z"/>',
@@ -2624,38 +2616,43 @@ function karteAufdecken(ich) {
     h("div", { class: "karten eine" }, h("div", { class: "karte " + (seit < 900 ? "dreht" : "offen"), role: "img", "aria-label": "Deine Karte, " + rolle },
       h("span", { class: "innen", style: `animation-delay:-${seit}ms` }, rueck, kartenSeite("vorn", ich.role)))),
     aussage(rolle, { davor: "Du bist" }),
-    ich.role !== "wolf" ? null : absatz(!rudel.length ? "Du bist der einzige Werwolf."
+    // Mit Dieb bleibt das Rudel bis zur Nacht geheim, sonst kennt es ein bestohlener Werwolf.
+    ich.role !== "wolf" ? null : absatz(S.game.roster.some((p) => p.role === "dieb") ? "Das Rudel siehst du erst in der Nacht." : !rudel.length ? "Du bist der einzige Werwolf."
       : rudel.length === 1 ? `Der andere Werwolf ist ${rudel[0]}.`
         : `Die anderen Werwölfe sind ${rudel.slice(0, -1).join(", ")} und ${rudel.at(-1)}.`),
     knopf("Gesehen", () => schreibeAktion({ done: true }))];
 }
 
-let diebGedreht = null;      // Kennung der Karte, deren Drehung schon gezeigt wurde
-
+// Erst wählt der Dieb einen Mitspieler, danach dreht sich die gestohlene Karte um.
 function diebAktion() {
-  const pick = meineAktion()?.pick;
-  const gewaehlt = diebWahlGueltig(pick);
-  const rolle = gewaehlt ? rollenName(diebKarte(S.game, pick)) : null;
-  const tippe = (nr) => { if (!diebWahlGueltig(meineAktion()?.pick)) schreibeAktion({ pick: nr, done: false }); };
+  const kopf = absatz("Halte dein Handy so, dass niemand mitlesen kann.", "leise");
+  const opfer = diebOpfer(S.game, meineAktion()?.pick);
+  if (!opfer) {
+    return [kopf,
+      h("h2", {}, "Wem stiehlst du die Karte?"),
+      absatz("Deine Wahl ist endgültig."),
+      spielerWahl(lebende(S.game).filter((p) => p.id !== S.uid), ui.pick, (id) => { ui.pick = id; render(); }),
+      knopf("Karte stehlen", () => { ui.aufgedeckt = Date.now(); schreibeAktion({ pick: ui.pick, done: false }); }, { aus: !ui.pick })];
+  }
+  // Wird während der Drehung neu gezeichnet, läuft sie an derselben Stelle weiter. Nach dem Neuladen liegt die Karte gleich offen.
+  const seit = ui.aufgedeckt === null ? 900 : Date.now() - ui.aufgedeckt;
+  const rolle = rollenName(opfer.role);
+  return [kopf,
+    h("h2", {}, "Deine neue Karte"),
+    h("div", { class: "karten eine" }, h("div", { class: "karte " + (seit < 900 ? "dreht" : "offen"), role: "img", "aria-label": "Deine Karte, " + rolle },
+      h("span", { class: "innen", style: `animation-delay:-${seit}ms` }, kartenSeite("hinten", "back"), kartenSeite("vorn", opfer.role)))),
+    aussage(rolle, { davor: "Du bist jetzt" }),
+    knopf("Fertig", () => schreibeAktion({ done: true }), { aus: Boolean(meineAktion()?.done) })];
+}
+
+// Aufbau und Größe sind beim Dieb, beim Bestohlenen und bei allen anderen gleich.
+function beklautAktion() {
+  if (meineAktion()?.done) return warteAnsicht();
+  const { id, opfer } = S.game.dieb || {};
   return [absatz("Halte dein Handy so, dass niemand mitlesen kann.", "leise"),
-    h("h2", {}, gewaehlt ? "Deine neue Karte" : "Welche Karte nimmst du?"),
-    gewaehlt ? null : absatz("Tipp eine der beiden verdeckten Karten an. Deine Wahl ist endgültig."),
-    h("div", { class: "karten" }, ["0", "1"].map((nr) => {
-      const rueck = kartenSeite("hinten", "back");
-      if (nr !== pick) {
-        return h("button", { type: "button", class: "karte", disabled: gewaehlt, "data-key": "karte " + nr, onclick: () => tippe(nr),
-          "aria-label": nr === "0" ? "Linke verdeckte Karte" : "Rechte verdeckte Karte" }, h("span", { class: "innen" }, rueck));
-      }
-      // Die Drehung läuft nur einmal, danach liegt die Karte offen.
-      const kennung = S.game.gameId + "/" + nr;
-      const neu = diebGedreht !== kennung;
-      if (neu) setTimeout(() => { diebGedreht = kennung; }, 1000);
-      const karte = diebKarte(S.game, pick);
-      return h("div", { class: "karte " + (neu ? "dreht" : "offen"), role: "img", "aria-label": "Deine Karte, " + rolle },
-        h("span", { class: "innen" }, rueck, kartenSeite("vorn", karte)));
-    })),
-    gewaehlt ? h("p", { class: "ergebnis" }, `Du bist jetzt ${rolle}.`) : null,
-    gewaehlt ? knopf("Fertig", () => schreibeAktion({ done: true }), { aus: Boolean(meineAktion()?.done) }) : null];
+    h("p", { class: "ergebnis liebe" }, S.uid === opfer ? aussageTeil("Dorfbewohner", { davor: "Der Dieb hat deine Karte gestohlen. Du bist jetzt" })
+      : S.uid === id ? aussageTeil(rollenName(spielerIn(id)?.role), { davor: "Du bist jetzt" }) : aussageTeil("noch da", { davor: "Deine Karte ist" })),
+    knopf("Gesehen", () => schreibeAktion({ done: true })), fertigText()];
 }
 
 function amorAktion() {
@@ -2721,7 +2718,6 @@ function menueZeigen(frage) {
       h("h2", {}, "Menü"),
       absatz("Probespiel mit Bots", "leise"),
       lobby ? null : knopf("Spiel abbrechen und zurück zur Lobby", () => menueZeigen("lobby"), { normal: true }),
-      h("p", {}, h("a", { href: "?probe=dieb" }, "Zur Probe für den Dieb")),
       h("p", {}, h("a", { href: "?probe=klang" }, "Zur Probe für die Klangkulisse")),
       h("p", {}, h("a", { href: location.pathname }, "Probe beenden")),
       knopf("Schließen", zu),
@@ -2851,10 +2847,15 @@ function start() {
 
 // ===== Bots im echten Raum und im Probespiel (?probe=spiel), gesteuert nur vom Gastgeber =====
 
-const BOT_NAMEN = ["Anna", "Ben", "Clara", "David", "Emma", "Felix", "Greta", "Hannes", "Ida", "Jonas", "Karl"];
-const botGrenzen = () => (raum.probe ? { min: 3, max: BOT_NAMEN.length } : { min: 0, max: 6 });
-const botId = (i) => "s-bot" + String(i).padStart(7, "0");
-const BOT_IDS = BOT_NAMEN.map((_, i) => botId(i));
+const BOT_NAMEN = [
+  "Ben", "Clara", "David", "Emma", "Felix", "Greta", "Hannes", "Ida", "Jonas", "Karl", "Lena", "Moritz", "Nora", "Oskar", "Paula", "Ruben",
+  "Sophie", "Theo", "Ursula", "Viktor", "Wilma", "Anton", "Bruno", "Charlotte", "Dieter", "Elias", "Frieda", "Gustav", "Helga", "Ingrid",
+  "Jakob", "Katharina", "Leon", "Mathilda", "Niklas", "Otto", "Philipp", "Rosa", "Stefan", "Tilda", "Ulrich", "Valentin", "Werner", "Yvonne",
+  "Johanna", "Konrad", "Luise", "Mia",
+];
+// Feste Plätze für Bots, der Name wird beim Dazukommen gezogen und hängt nicht am Platz.
+const BOT_IDS = Array.from({ length: 11 }, (_, i) => "s-bot" + String(i).padStart(7, "0"));
+const botGrenzen = () => (raum.probe ? { min: 3, max: BOT_IDS.length } : { min: 0, max: 6 });
 const istBot = (id) => BOT_IDS.includes(id);
 
 let probeRolle = null;       // gewünschte Rolle des Menschen, null heisst Zufall
@@ -2871,6 +2872,13 @@ function gemischt(liste) {
 }
 const einerVon = (leute) => gemischt(leute)[0]?.id ?? null;
 
+// Zufälliger Name, den im Raum noch niemand trägt. Der Vorrat ist größer als MAX_SPIELER.
+function freierBotName() {
+  const belegt = Object.values(S.players).map((p) => sauber(p.name).toLowerCase());
+  return gemischt(BOT_NAMEN).find((name) => !belegt.includes(name.toLowerCase()));
+}
+const botDazu = (id) => hostVerarbeite({ t: "hello", id, name: freierBotName() });
+
 function probeSpiel() {
   ablageName ||= "Du";
   raum = { code: "", host: true, neu: false, unerreichbar: false, probe: true };
@@ -2880,7 +2888,7 @@ function probeSpiel() {
   S.da = true;
   $("probe-hinweis").hidden = false;
   $("probe-ende").href = location.pathname;
-  for (let i = 0; i < 5; i++) hostVerarbeite({ t: "hello", id: BOT_IDS[i], name: BOT_NAMEN[i] });
+  for (const id of BOT_IDS.slice(0, 5)) botDazu(id);
 }
 
 const botsDa = () => BOT_IDS.filter((id) => S.players[id]);
@@ -2898,11 +2906,8 @@ function botZahlAendern(um) {
   // Ein eigenes Kartenset wächst und schrumpft mit den Dorfbewohnern, sonst gilt wieder der Vorschlag.
   const deck = S.game.deck;
   if (deck) S.game = { ...S.game, deck: deck.dorf + um >= 0 ? { ...deck, dorf: deck.dorf + um } : null };
-  if (um < 0) { hostVerarbeite({ t: "player", id: botsDa().at(-1), data: null }); return; }
-  // Namen, die schon ein Mensch trägt, kommen zuletzt dran.
-  const belegt = Object.values(S.players).map((p) => sauber(p.name).toLowerCase());
-  const frei = BOT_NAMEN.map((name, i) => ({ id: BOT_IDS[i], name })).filter((b) => !S.players[b.id]);
-  hostVerarbeite({ t: "hello", ...(frei.find((b) => !belegt.includes(b.name.toLowerCase())) || frei[0]) });
+  if (um < 0) hostVerarbeite({ t: "player", id: botsDa().at(-1), data: null });
+  else botDazu(BOT_IDS.find((id) => !S.players[id]));
 }
 
 function botTeil() {
@@ -2961,9 +2966,13 @@ function botsRollenEintragen() {
 // ----- Logik der Bots, ohne DOM und ohne Netzwerk. z ist immer { game, actions, log } -----
 
 // runden: [{ round, votes }], tote: [{ id, role, round }], behauptungen: Bot-Seherin zu { Ziel: "wolf" oder "gut" },
-// privat: Bot-Seherin zu ihren Ergebnissen, ziele: am Tag angekündigtes Ziel je Bot.
+// privat: Bot-Seherin zu ihren Ergebnissen, ziele: am Tag angekündigtes Ziel je Bot, salz: macht das Bauchgefühl in jedem Spiel anders.
 // Mitwölfe und Partner stehen schon im Spielstand, jeder Bot liest davon nur das Eigene.
-const leeresLog = () => ({ runden: [], tote: [], hauptmann: null, behauptungen: {}, privat: {}, ziele: {} });
+const leeresLog = () => ({ salz: wuerfel(1e9), runden: [], tote: [], hauptmann: null, behauptungen: {}, privat: {}, ziele: {} });
+
+const BAUCH = 2;           // Gewicht des Bauchgefühls gegenüber den Hinweisen
+const ERINNERUNG = 0.5;    // so viel zählt eine Abstimmung mit jeder weiteren Runde noch
+const SEHERIN_TRAUT = (runde) => (runde === 1 ? 0.3 : 0.45); // wie oft sich die Bot-Seherin mit einem Fund offenbart
 
 const rolleVon = (game, id) => game.roster.find((p) => p.id === id)?.role;
 
@@ -2973,24 +2982,35 @@ function behaupteteSeherin(log) {
   return ids.length === 1 ? ids[0] : null;
 }
 
-// Wie verdächtig das Ziel für einen Bot ist, bot null steht für einen neutralen Dorfbewohner.
-function verdacht(bot, ziel, { game, log }) {
-  if (bot !== null) {
-    if (partnerVon(game, bot) === ziel) return -100;
-    if (rolleVon(game, bot) === "wolf" && rolleVon(game, ziel) === "wolf") return -50;
-    const ergebnis = log.privat[bot]?.[ziel];
-    if (ergebnis) return ergebnis === "wolf" ? 100 : -100;
-  }
-  let wert = 0.4 * (streuwert([game.gameId, bot, ziel].join("/")) / 2 ** 32);
-  for (const { votes } of log.runden) {
+// Zufall von 0 bis 1, der innerhalb eines Spiels für dieselben Angaben gleich bleibt.
+const laune = ({ game, log }, ...teile) => streuwert([log.salz, game.gameId, ...teile].join("/")) / 2 ** 32;
+
+// Wie sehr ein Bot der behaupteten Seherin glaubt, von 0 bis 1. Erst ihre aufgedeckte Karte überzeugt alle.
+function vertrauen(bot, seherin, z) {
+  return z.log.tote.some((t) => t.id === seherin) ? 1 : laune(z, bot, "glaubt", seherin);
+}
+
+// Wie verdächtig das Ziel für einen Bot ist. Genutzt wird nur, was am Tisch öffentlich ist, und das eigene Wissen des Bots.
+function verdacht(bot, ziel, z) {
+  const { game, log } = z;
+  if (partnerVon(game, bot) === ziel) return -100;
+  if (rolleVon(game, bot) === "wolf" && rolleVon(game, ziel) === "wolf") return -50;
+  const ergebnis = log.privat[bot]?.[ziel];
+  if (ergebnis) return ergebnis === "wolf" ? 100 : -100;
+  if (game.dieb?.id === bot && game.dieb.opfer === ziel) return -100; // der Bestohlene ist sicher Dorfbewohner
+
+  // Ohne Hinweise entscheidet das Bauchgefühl, und das ist jeden Tag ein anderes.
+  let wert = BAUCH * laune(z, game.round, bot, ziel);
+  for (const { round, votes } of log.runden) {
+    const frisch = ERINNERUNG ** Math.max(0, game.round - round - 1);
     const gegen = votes[ziel];
     const toter = log.tote.find((t) => t.id === gegen);
-    if (toter) wert += toter.role === "wolf" ? -2 : 1;
-    if (bot !== null && gegen === bot) wert += 0.5;
+    if (toter) wert += (toter.role === "wolf" ? -1 : 0.5) * frisch;
+    if (gegen === bot) wert += 0.5 * frisch;
   }
   const seherin = behaupteteSeherin(log);
   const aussage = seherin && log.behauptungen[seherin][ziel];
-  if (aussage) wert += aussage === "wolf" ? 3 : -3;
+  if (aussage) wert += (aussage === "wolf" ? 3 : -3) * vertrauen(bot, seherin, z);
   return wert;
 }
 
@@ -3010,7 +3030,7 @@ function botZiel(id, z) {
   const andere = lebende(game).filter((p) => p.id !== id);
   const ohne = andere.filter((p) => p.id !== partnerVon(game, id));
   const beute = ohne.filter((p) => p.role !== "wolf");
-  if (rolleVon(game, id) === "wolf" && beute.length) return spitzeVon(beute, (p) => verdacht(null, p.id, z));
+  if (rolleVon(game, id) === "wolf" && beute.length) return spitzeVon(beute, (p) => verdacht(id, p.id, z));
   return spitzeVon(ohne.length ? ohne : andere, (p) => verdacht(id, p.id, z));
 }
 
@@ -3021,7 +3041,8 @@ function botStimme(id, z) {
 }
 
 // Gemeinsames Opfer aller Bot-Wölfe. Lebende menschliche Werwölfe geben es vor, null heisst, sie sind sich noch nicht einig.
-function botWolfsZiel({ game, actions, log }) {
+function botWolfsZiel(z) {
+  const { game, actions, log } = z;
   const ziele = wolfsZiele(game);
   const gueltig = (id) => ziele.some((p) => p.id === id);
   const menschen = lebende(game).filter((p) => p.role === "wolf" && !p.bot);
@@ -3035,7 +3056,7 @@ function botWolfsZiel({ game, actions, log }) {
   if (passt(seherin)) return seherin;
   if (passt(game.hauptmann)) return game.hauptmann;
   const treffer = (id) => log.runden.filter((r) => rolleVon(game, r.votes[id]) === "wolf").length;
-  return spitzeVon(eigene, (p) => treffer(p.id) + streuwert([game.gameId, game.round, p.id].join("/")) / 2 ** 32);
+  return spitzeVon(eigene, (p) => treffer(p.id) + laune(z, game.round, p.id));
 }
 
 function botTrank(id, z) {
@@ -3045,9 +3066,7 @@ function botTrank(id, z) {
   const heal = Boolean(opfer) && !game.healUsed && (wichtig || Math.random() < (game.round === 1 ? 0.5 : 0.25));
   const andere = lebende(game).filter((p) => p.id !== id && p.id !== opfer);
   const schlimmster = spitzeVon(andere, (p) => verdacht(id, p.id, z));
-  // Nennt die behauptete Seherin jemanden einen Werwolf, genügt das auch nach früheren guten Stimmen.
-  const genannt = andere.find((p) => p.id !== partnerVon(game, id) && log.behauptungen[behaupteteSeherin(log)]?.[p.id] === "wolf");
-  const gift = genannt?.id ?? (schlimmster && verdacht(id, schlimmster, z) >= 3 ? schlimmster : null);
+  const gift = schlimmster && verdacht(id, schlimmster, z) >= 3 ? schlimmster : null;
   return { heal, poison: game.poisonUsed ? null : gift, done: true };
 }
 
@@ -3068,7 +3087,7 @@ function botAufgabe(id, z) {
   const fertig = { was: "fertig", tu: () => ({ done: true }) };
   const waehle = (pick) => ({ was: "wahl", tu: () => ({ pick: pick(), done: true }) });
 
-  if (["karten", "verliebt", "gewaehlt", "day", "verdict"].includes(g.phase)) {
+  if (["karten", "beklaut", "verliebt", "gewaehlt", "day", "verdict"].includes(g.phase)) {
     // Die Menschen dürfen in Ruhe lesen und reden, die Bots folgen erst nach der Hälfte von ihnen.
     const menschen = leben.filter((p) => !p.bot);
     if (!menschen.length) return { ...fertig, warte: 4000 };
@@ -3078,7 +3097,7 @@ function botAufgabe(id, z) {
   if (g.phase === "vote") return waehle(() => botStimme(id, z));
   if (g.phase === "hunter") return waehle(() => spitzeVon(leben, (p) => verdacht(id, p.id, z)));
   if (g.phase === "erbe") return waehle(() => botErbe(id, z));
-  if (g.phase === "dieb") return waehle(() => String(wuerfel(2)));
+  if (g.phase === "dieb") return waehle(() => einerVon(leben.filter((p) => p.id !== id)));
   if (g.phase === "amor") {
     return { was: "paar", tu: () => { const [x, y] = gemischt(leben); return { pick: x.id, pick2: y.id, done: true }; } };
   }
@@ -3138,12 +3157,12 @@ function botSatz(id, ziel, { game, log }, nr) {
   return nimm(SATZ_TIPP);
 }
 
-// Hat die Bot-Seherin einen lebenden Werwolf gefunden, offenbart sie sich. Liefert ihren Satz oder null.
+// Hat die Bot-Seherin einen lebenden Werwolf gefunden, offenbart sie sich, aber nicht immer sofort. Liefert ihren Satz oder null.
 function seherinSatz(id, { game, log }) {
   const bekannt = log.behauptungen[id];
   const lebt = (x) => lebende(game).some((p) => p.id === x);
   const wissen = Object.entries(log.privat[id] || {}).filter(([x]) => x !== partnerVon(game, id));
-  if (!bekannt && !wissen.some(([x, was]) => was === "wolf" && lebt(x))) return null;
+  if (!bekannt && (!wissen.some(([x, was]) => was === "wolf" && lebt(x)) || Math.random() >= SEHERIN_TRAUT(game.round))) return null;
   log.behauptungen[id] = Object.fromEntries(wissen);
   const ziel = botZiel(id, { game, log });
   const name = (x) => game.roster.find((p) => p.id === x).name;
@@ -3217,38 +3236,6 @@ function botTakt() {
   }
 }
 
-// Probe ohne Raum und Mitspieler, erreichbar über ?probe=dieb in der Adresse.
-function probeDieb() {
-  const alle = Object.keys(KARTEN_TITEL).filter((r) => r !== "dieb");
-  const seite = document.querySelector(".seite");
-  const zeige = () => {
-    const topf = [...alle];
-    const zwei = [0, 1].map(() => topf.splice(Math.floor(Math.random() * topf.length), 1)[0]);
-    let pick = null;
-    const male = () => {
-      const karten = h("div", { class: "karten" }, [0, 1].map((nr) => {
-        const rueck = kartenSeite("hinten", "back");
-        if (nr !== pick) {
-          return h("button", { type: "button", class: "karte", disabled: pick !== null,
-            onclick: () => { pick = nr; male(); }, "aria-label": "Verdeckte Karte" }, h("span", { class: "innen" }, rueck));
-        }
-        return h("div", { class: "karte dreht" }, h("span", { class: "innen" }, rueck, kartenSeite("vorn", zwei[nr])));
-      }));
-      seite.replaceChildren(
-        h("h1", {}, "Probe für den Dieb"),
-        h("p", { class: "leise" }, "Das ist nur eine Vorschau ohne Spiel. Tipp eine Karte an."),
-        karten,
-        pick === null ? "" : h("p", { class: "ergebnis" }, `Du bist jetzt ${rollenName(zwei[pick])}.`),
-        h("button", { type: "button", class: "wichtig", style: "margin-top:16px", onclick: zeige }, "Neue Karten ziehen"),
-        h("p", { class: "leise", style: "margin-top:16px" }, "Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst."),
-        h("p", { style: "margin-top:16px" }, h("a", { href: "?probe=klang" }, "Zur Probe für die Klangkulisse")),
-        h("p", { style: "margin-top:16px" }, h("a", { href: "?probe=spiel" }, "Zum Probespiel mit Bots")));
-    };
-    male();
-  };
-  zeige();
-}
-
 // Klangprobe ohne Raum, erreichbar über ?probe=klang in der Adresse.
 function probeKlang() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) klangWecken(); });
@@ -3263,7 +3250,6 @@ function probeKlang() {
     kannSprechen() ? knopf("Ansage testen", ansage) : absatz("Dieses Handy kann nicht sprechen."),
     absatz("Starte zuerst Nacht oder Tag, dann hörst du, wie die Kulisse bei der Ansage leiser wird.", "leise"),
     absatz("Käuzchen, Wolf, Kuckuck und Glocke kommen zufällig, lass dir dafür ein bis zwei Minuten Zeit.", "leise"),
-    h("p", {}, h("a", { href: "?probe=dieb" }, "Zur Probe für den Dieb")),
     h("p", {}, h("a", { href: "?probe=spiel" }, "Zum Probespiel mit Bots")),
     absatz("Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst.", "leise"),
   ];
@@ -3272,8 +3258,7 @@ function probeKlang() {
 
 if (typeof document !== "undefined") {
   const probe = new URLSearchParams(location.search).get("probe");
-  if (probe === "dieb") probeDieb();
-  else if (probe === "klang") probeKlang();
+  if (probe === "klang") probeKlang();
   else start();
 }
 </script>
