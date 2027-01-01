@@ -22,7 +22,7 @@
   --schrift-titel: "Grenze Gotisch", "Palatino Linotype", Georgia, serif;
   --schrift-text: "Alegreya Sans", "Gill Sans", "Trebuchet MS", sans-serif;
 }
-body.tag {
+html.tag {
   --grund: #4a3327;
   --flaeche: #624636;
   --rand: #a98468;
@@ -33,7 +33,7 @@ body.tag {
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
-html { background: var(--grund); }
+html { background: var(--grund); transition: background-color .6s; }
 body {
   background: var(--grund);
   color: var(--text);
@@ -195,7 +195,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script>
 // Bei jeder Änderung an der Datei die letzte Stelle um eins erhöhen (0.27, 0.28 usw.), damit man am Handy sieht, ob das Update angekommen ist.
-const FASSUNG = "Fassung 0.27";
+const FASSUNG = "Fassung 0.28";
 if (typeof document !== "undefined") {
   const zeigeFassung = () => document.querySelectorAll(".fassung").forEach((el) => { el.textContent = FASSUNG; });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", zeigeFassung); else zeigeFassung();
@@ -1634,7 +1634,8 @@ function render() {
 }
 
 function tagFarben(tag) {
-  document.body.classList.toggle("tag", tag);
+  // Die Klasse sitzt an html, damit die Tagfarben auch unterhalb der ersten Bildschirmhöhe gelten.
+  document.documentElement.classList.toggle("tag", tag);
   $("farbe").content = tag ? "#4a3327" : "#14212c";
 }
 
