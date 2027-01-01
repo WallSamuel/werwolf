@@ -1967,7 +1967,40 @@ function start() {
   setInterval(takt, 3000);
 }
 
-if (typeof document !== "undefined") start();
+// Probe ohne Raum und Mitspieler, erreichbar über ?probe=dieb in der Adresse.
+function probeDieb() {
+  const alle = Object.keys(KARTEN_TITEL);
+  const seite = document.querySelector(".seite");
+  const zeige = () => {
+    const topf = [...alle];
+    const zwei = [0, 1].map(() => topf.splice(Math.floor(Math.random() * topf.length), 1)[0]);
+    let pick = null;
+    const male = () => {
+      const karten = h("div", { class: "karten" }, [0, 1].map((nr) => {
+        const rueck = kartenSeite("hinten", "back");
+        if (nr !== pick) {
+          return h("button", { type: "button", class: "karte", disabled: pick !== null,
+            onclick: () => { pick = nr; male(); }, "aria-label": "Verdeckte Karte" }, h("span", { class: "innen" }, rueck));
+        }
+        return h("div", { class: "karte dreht" }, h("span", { class: "innen" }, rueck, kartenSeite("vorn", zwei[nr])));
+      }));
+      seite.replaceChildren(
+        h("h1", {}, "Probe für den Dieb"),
+        h("p", { class: "leise" }, "Das ist nur eine Vorschau ohne Spiel. Tipp eine Karte an."),
+        karten,
+        pick === null ? "" : h("p", { class: "ergebnis" }, `Du bist jetzt ${rollenName(zwei[pick])}.`),
+        h("button", { type: "button", class: "wichtig", style: "margin-top:16px", onclick: zeige }, "Neue Karten ziehen"),
+        h("p", { class: "leise", style: "margin-top:16px" }, "Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst."));
+    };
+    male();
+  };
+  zeige();
+}
+
+if (typeof document !== "undefined") {
+  if (new URLSearchParams(location.search).get("probe") === "dieb") probeDieb();
+  else start();
+}
 </script>
 </body>
 </html>
