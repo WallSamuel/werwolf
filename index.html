@@ -194,8 +194,8 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script>
-// Bei jeder Änderung an der Datei um eins erhöhen, damit man am Handy sieht, ob das Update angekommen ist.
-const FASSUNG = "Fassung 27";
+// Bei jeder Änderung an der Datei die letzte Stelle um eins erhöhen (0.27, 0.28 usw.), damit man am Handy sieht, ob das Update angekommen ist.
+const FASSUNG = "Fassung 0.27";
 if (typeof document !== "undefined") {
   const zeigeFassung = () => document.querySelectorAll(".fassung").forEach((el) => { el.textContent = FASSUNG; });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", zeigeFassung); else zeigeFassung();
