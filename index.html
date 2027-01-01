@@ -117,6 +117,9 @@ p { margin: 0; overflow-wrap: anywhere; }
 
 /* Verbindung und Einladung */
 .netz { position: sticky; top: 0; z-index: 2; background: var(--blut); color: var(--auf-licht); font-size: 15px; font-weight: 700; line-height: 1.25; text-align: center; padding: 6px 12px; }
+.netz.probe { background: var(--flaeche); color: var(--text); }
+.klein { font-size: 16px; }
+.klein a { color: inherit; font-weight: 500; }
 .code { font-size: 64px; font-weight: 700; line-height: 1; letter-spacing: .14em; margin-right: -.14em; text-align: center; color: var(--licht); }
 .qr { width: 220px; margin: 0 auto; background: #fff; border-radius: 6px; overflow: hidden; }
 .qr svg { display: block; width: 100%; height: auto; }
@@ -151,6 +154,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 </head>
 <body>
 <div id="netz" class="netz" role="status" hidden></div>
+<div id="probe-hinweis" class="netz probe" hidden>Probespiel mit Bots. Nichts davon geht an andere Handys. <a id="probe-ende" href="?">Probe beenden</a></div>
 <div class="seite">
   <header class="kopf">
     <span class="name" id="mein-name">Werwolf</span>
@@ -172,6 +176,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
       <label for="code-feld">Raumcode</label>
       <input id="code-feld" name="raumcode" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="4 Buchstaben">
       <button class="wichtig" type="submit">Raum beitreten</button>
+      <p id="probe-link" class="leise klein"><a href="?probe=spiel">Allein ausprobieren (Probespiel mit Bots)</a></p>
     </form>
     <form id="beitritt" class="stapel" hidden>
       <h1>Werwolf</h1>
@@ -693,12 +698,15 @@ const S = {
   game: null, players: {}, actions: {},
 };
 
+// Probespiel mit Bots über ?probe=spiel, alles bleibt auf diesem Handy und nichts wird gespeichert.
+const PROBESPIEL = typeof location !== "undefined" && new URLSearchParams(location.search).get("probe") === "spiel";
+
 const PRAEFIX = "werwolf-raum-";
 const BUCHSTABEN = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 const PHASEN = ["lobby", "karten", "wahl", "gewaehlt", "dieb", "amor", "verliebt", "night", "hunter", "day", "vote", "verdict", "erbe", "end"];
 const MAX_SPIELER = 20;
 
-let raum = null;             // { code, host, neu, unerreichbar }
+let raum = null;             // { code, host, neu, unerreichbar }, im Probespiel zusätzlich probe
 let peer = null;
 let conn = null;             // Mitspieler, die Verbindung zum Gastgeber
 let connSeit = 0;
@@ -772,14 +780,18 @@ const neuerCode = () => zufall(BUCHSTABEN, 4);
 const neueMarke = () => zufall("abcdefghijklmnopqrstuvwxyz0123456789", 10);
 
 // localStorage kann gesperrt sein, dann bleibt alles nur bis zum Neuladen erhalten.
+// Das Probespiel liest nur Name und Lautstärke und schreibt höchstens die Lautstärke.
 const ablage = {
   lies(name) {
+    if (PROBESPIEL && !["name", "klang-laut"].includes(name)) return null;
     try { return JSON.parse(localStorage.getItem("werwolf-" + name)); } catch { return null; }
   },
   setze(name, wert) {
+    if (PROBESPIEL && name !== "klang-laut") return;
     try { localStorage.setItem("werwolf-" + name, JSON.stringify(wert)); } catch { /* egal */ }
   },
   weg(name) {
+    if (PROBESPIEL) return;
     try { localStorage.removeItem("werwolf-" + name); } catch { /* egal */ }
   },
 };
@@ -814,7 +826,7 @@ function hostNeueLobby() {
   S.game = lobbyZustand(alt);
   S.actions = {};
   S.players = Object.fromEntries(Object.entries(S.players)
-    .filter(([id]) => id === S.uid || leitungen.get(id)?.open)
+    .filter(([id]) => id === S.uid || leitungen.get(id)?.open || (raum.probe && istBot(id)))
     .map(([id, p]) => [id, { name: p.name, role: null, gameId: p.gameId === alt.gameId ? S.game.gameId : null }]));
 }
 
@@ -885,8 +897,9 @@ function hostAnwenden(op) {
     }
     if (op.cmd === "start" && g.phase === "lobby") {
       const leute = lobbySpieler();
-      const deck = mitApp(g) ? deckVon(g, leute.length) : null;
+      const deck = mitApp(g) ? startDeck(g, leute.length) : null;
       const spieler = deck && !deckHindernis(deck, leute.length) ? verteileKarten(leute, deck) : leute;
+      if (raum.probe && deck) probeRolleGeben(spieler);
       if (!startHindernis(spieler)) {
         S.game = startZustand(g, spieler, spieler.some((p) => p.role === "dieb") ? zieheDiebKarten(spieler) : null);
         S.actions = {};
@@ -1469,7 +1482,7 @@ function setzeAdresse(suche) {
 
 // Läuft alle 3 Sekunden und wenn die Seite wieder sichtbar wird.
 function takt() {
-  if (!raum || document.hidden) return;
+  if (!raum || raum.probe || document.hidden) return;
   try {
     if (!peer || peer.destroyed) {
       if (raum.host) hostPeer(); else gastPeer();
@@ -1501,7 +1514,7 @@ function takt() {
 
 function renderNetz() {
   let text = "";
-  if (raum && S.da) {
+  if (raum && S.da && !raum.probe) {
     if (raum.host && !peer?.open) text = "Neue Verbindungen sind gerade nicht möglich, ich versuche es erneut";
     if (!raum.host && !(conn?.open && bereit)) text = "Verbindung zum Gastgeber unterbrochen, ich versuche es erneut";
   }
@@ -1694,6 +1707,7 @@ async function linkKopieren() {
 }
 
 function raumTeil() {
+  if (raum.probe) return botTeil();
   const hinweis = absatz("Lasst alle den Bildschirm an. Der Gastgeber darf die Seite nicht schließen.", "leise");
   if (!raum.host) return [absatz("Raum " + raum.code, "leise"), hinweis];
   const schalter = knopf(einladungOffen ? "Einladung ausblenden" : `Einladung zeigen (Raum ${raum.code})`,
@@ -1793,7 +1807,7 @@ function deckTeil() {
 function ansichtLobby(ich) {
   const spieler = lobbySpieler();
   const app = mitApp(S.game);
-  const hindernis = app ? deckHindernis(deckVon(S.game, spieler.length), spieler.length) : startHindernis(spieler);
+  const hindernis = app ? deckHindernis(startDeck(S.game, spieler.length), spieler.length) : startHindernis(spieler);
   const hatRolle = rolleGueltig(ich.role);
   const eingetragen = spieler.filter((p) => p.role).length;
   // Summen erst zeigen, wenn sie keine einzelne Karte mehr verraten.
@@ -1804,7 +1818,7 @@ function ansichtLobby(ich) {
 
   const trageEin = (role) => schreibeMich({ name: sauber(ich.name), role, gameId: S.game.gameId });
 
-  const rollenTeil = app ? [absatz("Die App teilt dir beim Start eine Karte zu.")] : hatRolle
+  const rollenTeil = app ? [absatz("Die App teilt dir beim Start eine Karte zu."), ...(raum.probe ? probeRolleTeil() : [])] : hatRolle
     ? [knopf("Rolle eingetragen, antippen zum Ändern", () => trageEin(null), { normal: true })]
     : [
       absatz("Schau verdeckt auf deine Karte und trag sie hier ein."),
@@ -1816,6 +1830,7 @@ function ansichtLobby(ich) {
     ...raumTeil(),
     ...verteilungTeil(),
     h("h1", {}, "Deine Karte"),
+    raum.probe && !app && probeTisch && ich.role !== probeTisch.rest ? absatz(`Trag für die Probe ${ROLLEN[probeTisch.rest]} ein.`, "ergebnis") : null,
     ...rollenTeil,
     app ? null : absatz("Karten aus Erweiterungen bitte vor dem Austeilen aussortieren.", "leise"),
     h("h2", {}, spieler.length === 1 ? "1 Spieler" : spieler.length + " Spieler"),
@@ -2205,6 +2220,16 @@ function menueZeigen(frage) {
       knopf("Ja, verlassen", () => { zu(); raumVerlassen(); }),
       knopf("Nein, zurück", zu, { normal: true }),
     ];
+  } else if (raum.probe) {
+    inhalt = [
+      h("h2", {}, "Menü"),
+      absatz("Probespiel mit Bots", "leise"),
+      lobby ? null : knopf("Spiel abbrechen und zurück zur Lobby", () => menueZeigen("lobby"), { normal: true }),
+      h("p", {}, h("a", { href: "?probe=dieb" }, "Zur Probe für den Dieb")),
+      h("p", {}, h("a", { href: "?probe=klang" }, "Zur Probe für die Klangkulisse")),
+      h("p", {}, h("a", { href: location.pathname }, "Probe beenden")),
+      knopf("Schließen", zu),
+    ];
   } else {
     inhalt = [
       h("h2", {}, "Menü"),
@@ -2268,7 +2293,7 @@ function start() {
     takt();
   });
 
-  if (typeof Peer === "undefined") {
+  if (!PROBESPIEL && typeof Peer === "undefined") {
     $("ansicht").replaceChildren(h("h1", {}, "Es fehlt etwas"),
       absatz("Ein Baustein für die Verbindung konnte nicht geladen werden. Prüfe dein Internet und lade die Seite neu."),
       knopf("Neu laden", () => location.reload()));
@@ -2307,18 +2332,207 @@ function start() {
   if (typeof name === "string") ablageName = name.trim().slice(0, 14);
   $("start-name").value = $("name-feld").value = ablageName;
 
+  if (PROBESPIEL) {
+    probeSpiel();
+    return;
+  }
+
   const ausLink = (new URLSearchParams(location.search).get("raum") || "").trim().toUpperCase();
   const alt = ablage.lies("raum");
   const code = codeGueltig(ausLink) ? ausLink : codeGueltig(alt?.code) ? alt.code : "";
   if (code) {
     // Mit Einladung steht das Beitreten oben.
     $("code-feld").value = code;
-    $("start").append($("eroeffnen-teil"));
+    $("start").append($("eroeffnen-teil"), $("probe-link"));
     $("eroeffnen-knopf").classList.remove("wichtig");
   }
   if (code && alt?.code === code && ablageName) raumStarten(code, alt.host === true, false);
   else render();
   setInterval(takt, 3000);
+}
+
+// ===== Probespiel mit Bots, erreichbar über ?probe=spiel in der Adresse =====
+
+const BOT_NAMEN = ["Anna", "Ben", "Clara", "David", "Emma", "Felix", "Greta", "Hannes", "Ida", "Jonas", "Karl"];
+const BOT_MINDESTENS = 3;
+const botId = (i) => "s-bot" + String(i).padStart(7, "0");
+const BOT_IDS = BOT_NAMEN.map((_, i) => botId(i));
+const istBot = (id) => BOT_IDS.includes(id);
+
+let probeRolle = null;       // gewünschte Rolle des Menschen, null heisst Zufall
+let probeTisch = null;       // Karten am Tisch, { kennung, karten, rest }
+let botOpfer = { kennung: null, ids: [] }; // pro Nacht einmal gemischt
+const botPlan = new Map();   // Bot-ID zu { kennung, ab }
+
+function gemischt(liste) {
+  const neu = [...liste];
+  for (let i = neu.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [neu[i], neu[j]] = [neu[j], neu[i]];
+  }
+  return neu;
+}
+const einerVon = (leute) => gemischt(leute)[0]?.id ?? null;
+
+function probeSpiel() {
+  ablageName ||= "Du";
+  raum = { code: "", host: true, neu: false, unerreichbar: false, probe: true };
+  S.game = { ...lobbyZustand(null), erzaehler: kannSprechen(), verteilung: "app" };
+  S.players = { [S.uid]: { name: sauber(ablageName), role: null, gameId: S.game.gameId } };
+  S.actions = {};
+  S.da = true;
+  $("probe-hinweis").hidden = false;
+  $("probe-ende").href = location.pathname;
+  for (let i = 0; i < 5; i++) hostVerarbeite({ t: "hello", id: BOT_IDS[i], name: BOT_NAMEN[i] });
+  setInterval(botTakt, 700);
+}
+
+const botsDa = () => BOT_IDS.filter((id) => S.players[id]);
+
+function botZahlAendern(um) {
+  const zahl = botsDa().length;
+  if (S.game.phase !== "lobby" || zahl + um < BOT_MINDESTENS || zahl + um > BOT_IDS.length) return;
+  // Ein eigenes Kartenset wächst und schrumpft mit den Dorfbewohnern, sonst gilt wieder der Vorschlag.
+  const deck = S.game.deck;
+  if (deck) S.game = { ...S.game, deck: deck.dorf + um >= 0 ? { ...deck, dorf: deck.dorf + um } : null };
+  hostVerarbeite(um > 0 ? { t: "hello", id: BOT_IDS[zahl], name: BOT_NAMEN[zahl] } : { t: "player", id: BOT_IDS[zahl - 1], data: null });
+}
+
+function botTeil() {
+  const zahl = botsDa().length;
+  const stelle = (um) => h("button", { type: "button", "data-key": "bots " + um, "aria-label": um > 0 ? "Ein Bot mehr" : "Ein Bot weniger",
+    disabled: um > 0 ? zahl >= BOT_IDS.length : zahl <= BOT_MINDESTENS, onclick: () => botZahlAendern(um) }, um > 0 ? "+" : "−");
+  return [
+    h("h2", {}, "Bots"),
+    absatz("Die Bots spielen von allein mit, du spielst am eigenen Handy ganz normal."),
+    h("ul", { class: "liste deck" }, h("li", {}, h("span", {}, "Zahl der Bots"),
+      h("div", { class: "stell" }, stelle(-1), h("span", {}, String(zahl)), stelle(1)))),
+  ];
+}
+
+function probeRolleTeil() {
+  const setze = (rolle) => { probeRolle = rolle; render(); };
+  return [
+    h("h2", {}, "Meine Rolle in der Probe"),
+    h("div", { class: "auswahl" }, wahl("probe zufall", "Zufall", probeRolle === null, () => setze(null)),
+      Object.keys(ROLLEN).map((r) => wahl("probe " + r, ROLLEN[r], probeRolle === r, () => setze(r)))),
+    probeRolle ? absatz("Fehlt deine Karte im Kartenset, ersetzt sie beim Start einen Dorfbewohner.", "leise") : null,
+  ];
+}
+
+// Das Kartenset beim Start, im Probespiel samt der gewünschten Karte des Menschen.
+function startDeck(game, spielerzahl) {
+  const deck = deckVon(game, spielerzahl);
+  if (!raum.probe || !probeRolle || deck[probeRolle] > 0) return deck;
+  const weg = ["dorf", ...SONDERROLLEN, "dieb"].find((r) => deck[r] > 0);
+  return weg ? { ...deck, [weg]: deck[weg] - 1, [probeRolle]: 1 } : deck;
+}
+
+// Tauscht nach dem Mischen, bis der Mensch seine gewünschte Karte hat.
+function probeRolleGeben(spieler) {
+  const ich = spieler.find((p) => p.id === S.uid);
+  const anderer = spieler.find((p) => p.role === probeRolle);
+  if (ich && anderer && ich.role !== probeRolle) [ich.role, anderer.role] = [anderer.role, ich.role];
+}
+
+// Bei Karten am Tisch tragen die Bots den Vorschlag ein, eine Karte bleibt für den Menschen.
+function botsRollenEintragen() {
+  const ids = botsDa();
+  const kennung = S.game.gameId + "/" + ids.length;
+  if (probeTisch?.kennung !== kennung) {
+    const topf = gemischt(deckKarten(deckVorschlag(ids.length + 1)));
+    const [rest] = topf.splice(Math.max(0, topf.indexOf(S.players[S.uid]?.role)), 1);
+    probeTisch = { kennung, rest, karten: Object.fromEntries(ids.map((id, i) => [id, topf[i]])) };
+  }
+  for (const id of ids) {
+    const p = S.players[id];
+    const role = probeTisch.karten[id];
+    if (p.role !== role) hostVerarbeite({ t: "player", id, data: { name: p.name, role, gameId: S.game.gameId } });
+  }
+}
+
+// Was ein Bot gerade schuldet, als { was, tu } oder null. tu liefert die Änderung an seiner Aktion erst beim Handeln.
+function botAufgabe(id) {
+  const g = S.game;
+  const leben = lebende(g);
+  const a = gueltigeAktion(g, S.actions, id);
+  const nachruf = ["hunter", "erbe"].includes(g.phase); // hier handelt ein Toter
+  if (g.phase === "end" || a?.done || !spielerIn(id) || !istWach(g) || !darfHandeln(g, id)) return null;
+  if (!nachruf && !leben.some((p) => p.id === id)) return null;
+  const andere = leben.filter((p) => p.id !== id);
+  const fertig = { was: "fertig", tu: () => ({ done: true }) };
+
+  if (["gewaehlt", "day", "verdict"].includes(g.phase)) {
+    // Der Mensch darf in Ruhe lesen, die Bots folgen erst nach ihm.
+    if (!leben.some((p) => p.id === S.uid)) return { ...fertig, warte: 4000 };
+    return gueltigeAktion(g, S.actions, S.uid)?.done ? fertig : null;
+  }
+  if (["karten", "verliebt"].includes(g.phase)) return fertig;
+  if (g.phase === "wahl") return { was: "wahl", tu: () => ({ pick: einerVon(leben), done: true }) };
+  if (g.phase === "vote" || nachruf) return { was: "wahl", tu: () => ({ pick: einerVon(andere), done: true }) };
+  if (g.phase === "dieb") return diebWahlGueltig(a?.pick) ? fertig : { was: "karte", tu: () => ({ pick: Math.random() < 0.5 ? "0" : "1" }) };
+  if (g.phase === "amor") {
+    return { was: "paar", tu: () => { const [x, y] = gemischt(leben); return { pick: x.id, pick2: y.id, done: true }; } };
+  }
+  if (g.phase !== "night") return null;
+
+  const rolle = spielerIn(id).role;
+  if (rolle === "wolf") {
+    const ziele = wolfsZiele(g);
+    if (!ziele.length) return fertig;
+    const ziel = botWolfsZiel(ziele);
+    if (!ziel) return null; // der menschliche Werwolf überlegt noch
+    if (a?.pick !== ziel) return { was: "opfer " + ziel, tu: () => ({ pick: ziel, done: false }) };
+    return wolfsOpfer(g, S.actions) !== null ? { ...fertig, was: "fertig " + ziel } : null;
+  }
+  if (rolle === "seherin") return a?.pick ? fertig : { was: "pruefen", tu: () => ({ pick: einerVon(andere) }) };
+  if (rolle === "hexe") {
+    if (!woelfeFertig(g, S.actions)) return null;
+    return { was: "trank", tu: () => {
+      const opfer = wolfsOpfer(g, S.actions);
+      return {
+        heal: Boolean(opfer) && !g.healUsed && Math.random() < 0.5,
+        poison: !g.poisonUsed && Math.random() < 0.15 ? einerVon(andere.filter((p) => p.id !== opfer)) : null,
+        done: true,
+      };
+    } };
+  }
+  return fertig; // Tarnaufgabe ohne Erzähler
+}
+
+// Ein lebender menschlicher Werwolf gibt das Opfer vor, sonst gilt die Liste der Nacht.
+function botWolfsZiel(ziele) {
+  const g = S.game;
+  if (lebende(g).some((p) => p.id === S.uid && p.role === "wolf")) {
+    const pick = gueltigeAktion(g, S.actions, S.uid)?.pick;
+    return ziele.some((p) => p.id === pick) ? pick : null;
+  }
+  const kennung = g.gameId + "/" + g.round;
+  if (botOpfer.kennung !== kennung) botOpfer = { kennung, ids: gemischt(g.roster.map((p) => p.id)) };
+  return botOpfer.ids.find((id) => ziele.some((p) => p.id === id)) ?? null;
+}
+
+// Jeder Bot wartet einzeln, erledigt ist eine Aufgabe, sobald sie im Spielstand steht.
+function botTakt() {
+  if (S.game.phase === "lobby") {
+    botPlan.clear();
+    if (!mitApp(S.game)) botsRollenEintragen();
+    return;
+  }
+  for (const id of botsDa()) {
+    const aufgabe = botAufgabe(id);
+    if (!aufgabe) { botPlan.delete(id); continue; }
+    const g = S.game;
+    const kennung = [g.gameId, g.step, g.nightStep, aufgabe.was].join("/");
+    const plan = botPlan.get(id);
+    if (plan?.kennung !== kennung) {
+      botPlan.set(id, { kennung, ab: Date.now() + (aufgabe.warte ?? 1000 + Math.random() * 2000) });
+    } else if (Date.now() >= plan.ab) {
+      botPlan.delete(id);
+      const { pick = null, pick2 = null, heal = false, poison = null, done = false } = gueltigeAktion(g, S.actions, id) || {};
+      hostVerarbeite({ t: "action", id, data: { pick, pick2, heal, poison, done, ...aufgabe.tu(), gameId: g.gameId, step: g.step, n: neueMarke() } });
+    }
+  }
 }
 
 // Probe ohne Raum und Mitspieler, erreichbar über ?probe=dieb in der Adresse.
@@ -2345,7 +2559,8 @@ function probeDieb() {
         pick === null ? "" : h("p", { class: "ergebnis" }, `Du bist jetzt ${rollenName(zwei[pick])}.`),
         h("button", { type: "button", class: "wichtig", style: "margin-top:16px", onclick: zeige }, "Neue Karten ziehen"),
         h("p", { class: "leise", style: "margin-top:16px" }, "Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst."),
-        h("p", { style: "margin-top:16px" }, h("a", { href: "?probe=klang" }, "Zur Probe für die Klangkulisse")));
+        h("p", { style: "margin-top:16px" }, h("a", { href: "?probe=klang" }, "Zur Probe für die Klangkulisse")),
+        h("p", { style: "margin-top:16px" }, h("a", { href: "?probe=spiel" }, "Zum Probespiel mit Bots")));
     };
     male();
   };
@@ -2366,6 +2581,7 @@ function probeKlang() {
     kannSprechen() ? knopf("Ansage testen", ansage) : absatz("Dieses Handy kann nicht sprechen."),
     absatz("Starte zuerst Nacht oder Tag, dann hörst du, wie die Kulisse bei der Ansage leiser wird.", "leise"),
     h("p", {}, h("a", { href: "?probe=dieb" }, "Zur Probe für den Dieb")),
+    h("p", {}, h("a", { href: "?probe=spiel" }, "Zum Probespiel mit Bots")),
     absatz("Zum Spiel kommst du, wenn du den Zusatz hinter dem Fragezeichen aus der Adresse löschst.", "leise"),
   ];
   document.querySelector(".seite").replaceChildren(h("div", { class: "stapel", style: "padding-top:16px" }, inhalt));
