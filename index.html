@@ -226,11 +226,18 @@ function partnerVon(game, id) {
   return paar.includes(id) ? paar.find((x) => x !== id) ?? null : null;
 }
 
-// Mögliche Opfer der Wölfe. Ein verliebter Werwolf frisst seinen Partner nicht.
+// Mögliche Opfer der Wölfe. Nach Hausregel darf das Rudel jeden Lebenden wählen, auch sich selbst, einen Mitwolf oder einen Partner.
 function wolfsZiele(game) {
+  return lebende(game);
+}
+
+// Bot-Wölfe fressen von sich aus weder das eigene Rudel noch den Partner eines Wolfs, solange es andere Ziele gibt.
+function botWolfsZiele(game) {
   const leben = lebende(game);
   const woelfe = leben.filter((p) => p.role === "wolf");
-  return leben.filter((p) => p.role !== "wolf" && !woelfe.some((w) => partnerVon(game, w.id) === p.id));
+  const fremd = leben.filter((p) => p.role !== "wolf");
+  const frei = fremd.filter((p) => !woelfe.some((w) => partnerVon(game, w.id) === p.id));
+  return frei.length ? frei : fremd.length ? fremd : leben;
 }
 
 // Liefert das gemeinsame Opfer, wenn alle lebenden Wölfe dasselbe gewählt haben, sonst null.
@@ -351,13 +358,18 @@ function auszaehlen(game, actions, gewicht) {
   return { votes, spitze: [...zaehler.keys()].filter((id) => zaehler.get(id) === max) };
 }
 
+// Feste, gut gestreute ganze Zahl zu einem Text.
+function streuwert(text) {
+  let hash = 2166136261;
+  for (const z of text) hash = Math.imul(hash ^ z.charCodeAt(0), 16777619);
+  hash = Math.imul(hash ^ (hash >>> 15), 2246822507);
+  return (hash ^ (hash >>> 13)) >>> 0;
+}
+
 // Los bei Gleichstand, fest aus gameId und Spieler-IDs, damit nextState rein bleibt.
 function losEntscheid(gameId, ids) {
   const sortiert = [...ids].sort();
-  let hash = 2166136261;
-  for (const z of gameId + "/" + sortiert.join("/")) hash = Math.imul(hash ^ z.charCodeAt(0), 16777619);
-  hash = Math.imul(hash ^ (hash >>> 15), 2246822507);
-  return sortiert[((hash ^ (hash >>> 13)) >>> 0) % sortiert.length];
+  return sortiert[streuwert(gameId + "/" + sortiert.join("/")) % sortiert.length];
 }
 
 // Beginn der ersten Nacht, zuerst wählt der Dieb, dann Amor. Nach der Wahl des Diebs ist keiner mehr im roster.
@@ -488,6 +500,9 @@ function ansagen(alt, neu) {
   if (alt.phase === "erbe" && neu.phase !== "erbe") sag(`${wer(neu.hauptmann).name} ist der neue Hauptmann.`);
   if (neu.phase === "end" && alt.phase !== "end") {
     sag(SIEG_ANSAGE[neu.winner] || SIEG_ANSAGE.dorf);
+  }
+  if (neu.phase === "day" && alt.phase !== "day") {
+    for (const w of neu.worte || []) liste.push({ text: `${wer(w.id).name} sagt. ${w.text}`, botWort: true });
   }
   return liste;
 }
@@ -668,7 +683,7 @@ function lobbyZustand(vorher) {
 
 function startZustand(game, spieler, diebKarten = null) {
   const roster = spieler
-    .map((p) => ({ id: p.id, name: p.name, role: p.role }))
+    .map((p) => ({ id: p.id, name: p.name, role: p.role, ...(p.bot ? { bot: true } : {}) }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const neu = {
     ...lobbyZustand(null), gameId: game.gameId, step: game.step + 1, round: 1, roster,
@@ -696,6 +711,7 @@ const S = {
   uid: null,
   da: false,            // da heisst, es liegt ein Spielstand vor
   game: null, players: {}, actions: {},
+  log: null,            // Gedächtnis der Bots, nur beim Gastgeber, geht nie an Mitspieler
 };
 
 // Probespiel mit Bots über ?probe=spiel, alles bleibt auf diesem Handy und nichts wird gespeichert.
@@ -759,12 +775,13 @@ function lobbySpieler() {
   if (!S.game) return [];
   return Object.entries(S.players)
     .filter(([, p]) => p.gameId === S.game.gameId)
-    .map(([id, p]) => ({ id, name: sauber(p.name), role: rolleGueltig(p.role) ? p.role : null }))
+    .map(([id, p]) => ({ id, name: sauber(p.name), role: rolleGueltig(p.role) ? p.role : null, ...(p.bot ? { bot: true } : {}) }))
     .sort((a, b) => a.name.localeCompare(b.name, "de"));
 }
 
 const spielerIn = (id) => S.game?.roster?.find((p) => p.id === id) || null;
 const nameVon = (id) => sauber(spielerIn(id)?.name);
+const anzeigeName = (p) => sauber(p?.name) + (p?.bot ? " (Bot)" : "");
 const rollenName = (rolle) => (rolleGueltig(rolle) ? ROLLEN[rolle] : "unbekannt");
 
 const meineAktion = () => gueltigeAktion(S.game, S.actions, S.uid);
@@ -806,6 +823,7 @@ function zustandGueltig(z) {
     && (g.hauptmann === undefined || g.hauptmann === null || typeof g.hauptmann === "string")
     && ["erbe", "hunter"].every((x) => g.phase !== x
       || (istObjekt(g[x]) && typeof g[x].id === "string" && ["day", "verdict"].includes(g[x].next)))
+    && (!g.worte || (Array.isArray(g.worte) && g.worte.every(istObjekt)))
     && istObjekt(g.dead) && (g.report === null || (istObjekt(g.report) && Array.isArray(g.report.deaths)))
     && Object.values(z.players).every(istObjekt) && Object.values(z.actions).every(istObjekt);
 }
@@ -826,8 +844,8 @@ function hostNeueLobby() {
   S.game = lobbyZustand(alt);
   S.actions = {};
   S.players = Object.fromEntries(Object.entries(S.players)
-    .filter(([id]) => id === S.uid || leitungen.get(id)?.open || (raum.probe && istBot(id)))
-    .map(([id, p]) => [id, { name: p.name, role: null, gameId: p.gameId === alt.gameId ? S.game.gameId : null }]));
+    .filter(([id]) => id === S.uid || leitungen.get(id)?.open || istBot(id))
+    .map(([id, p]) => [id, { name: p.name, role: null, ...(istBot(id) ? { bot: true } : {}), gameId: p.gameId === alt.gameId ? S.game.gameId : null }]));
 }
 
 // Wendet eine Operation an. Die ID ist hier schon an die Verbindung gebunden.
@@ -838,7 +856,7 @@ function hostAnwenden(op) {
   if (op.t === "hello") {
     const da = S.players[id];
     if (!da && Object.keys(S.players).length < MAX_SPIELER) {
-      S.players[id] = { name: einmaligerName(op.name, id), role: null, gameId: g.gameId };
+      S.players[id] = { name: einmaligerName(op.name, id), role: null, gameId: g.gameId, ...(istBot(id) ? { bot: true } : {}) };
     } else if (da && g.phase === "lobby") {
       da.name = einmaligerName(op.name, id);
     }
@@ -851,7 +869,7 @@ function hostAnwenden(op) {
       && (S.players[id] || Object.keys(S.players).length < MAX_SPIELER)) {
       S.players[id] = {
         name: einmaligerName(data.name, id), role: rolleGueltig(data.role) && !mitApp(g) ? data.role : null,
-        gameId: data.gameId, n: String(data.n ?? "").slice(0, 12),
+        gameId: data.gameId, n: String(data.n ?? "").slice(0, 12), ...(istBot(id) ? { bot: true } : {}),
       };
     }
   }
@@ -884,6 +902,11 @@ function hostAnwenden(op) {
     if (op.cmd === "verteilung" && id === S.uid && g.phase === "lobby" && ["karten", "app"].includes(op.art)) {
       S.game = { ...g, verteilung: op.art };
       if (op.art === "app") for (const p of Object.values(S.players)) p.role = null;
+      // Bots können keine echten Karten ziehen, das Kartenset mit ihnen passt dann auch nicht mehr.
+      if (op.art === "karten" && !raum.probe && botsDa().length) {
+        for (const bot of botsDa()) delete S.players[bot];
+        S.game.deck = null;
+      }
     }
     if (op.cmd === "deck" && id === S.uid && g.phase === "lobby" && mitApp(g)) {
       const n = lobbySpieler().length;
@@ -903,6 +926,7 @@ function hostAnwenden(op) {
       if (!startHindernis(spieler)) {
         S.game = startZustand(g, spieler, spieler.some((p) => p.role === "dieb") ? zieheDiebKarten(spieler) : null);
         S.actions = {};
+        S.log = leeresLog();
       }
     }
     if ((op.cmd === "neueRunde" && g.phase === "end") || (op.cmd === "abbrechen" && g.phase !== "lobby")
@@ -925,7 +949,8 @@ function hostVerarbeite(op) {
   hostWoelfePruefen();
   for (let neu; (neu = nextState(S.game, S.actions));) {
     const davor = S.game;
-    S.game = neu;
+    S.log ||= leeresLog();
+    S.game = neu = botGedaechtnis(davor, neu, S.actions, S.log);
     if (neu.step !== davor.step) S.actions = {};
     erzaehle(davor, neu);
   }
@@ -965,11 +990,11 @@ function wachPlanen(ms) {
 }
 
 function hostSichern() {
-  ablage.setze("zustand", { code: raum.code, state: { game: S.game, players: S.players, actions: S.actions } });
+  ablage.setze("zustand", { code: raum.code, state: { game: S.game, players: S.players, actions: S.actions, log: S.log } });
 }
 
 function hostEmpfang(c, m) {
-  if (!istObjekt(m) || !idGueltig(m.id) || m.id === S.uid || !S.da) return;
+  if (!istObjekt(m) || !idGueltig(m.id) || m.id === S.uid || istBot(m.id) || !S.da) return;
   if (m.t === "hello") {
     if (c.spielerId && c.spielerId !== m.id) return;
     c.spielerId = m.id;
@@ -1033,6 +1058,8 @@ function erzaehle(alt, neu) {
     if (alt.phase !== "lobby") stille();
     return;
   }
+  // Beginnt die Abstimmung, fallen noch nicht gesprochene Sätze der Bots weg.
+  if (neu.phase !== "day") schlange = schlange.filter((e) => !e.botWort);
   const neue = ansagen(alt, neu);
   if (!neue.length) return;
   if (stimmeFrei) einreihen(neue);
@@ -1422,6 +1449,7 @@ function raumStarten(code, host, neu) {
       S.game.erzaehler = mitErzaehler(S.game) && kannSprechen();
       S.players = stand.players;
       S.actions = stand.actions;
+      S.log = { ...leeresLog(), ...(istObjekt(stand.log) ? stand.log : {}) };
       S.da = true;
       // Ältere Spielstände kennen wach nicht, dort war der Bildschirm schon offen.
       if (S.game.wach === undefined) S.game.wach = wachKennung(S.game);
@@ -1465,7 +1493,7 @@ function raumVerlassen(text) {
   raum = peer = conn = null;
   leitungen.clear();
   offen = { player: null, action: null };
-  Object.assign(S, { da: false, game: null, players: {}, actions: {} });
+  Object.assign(S, { da: false, game: null, players: {}, actions: {}, log: null });
   klangAnpassen();
   wachPlanen(0); // ohne Spiel wird nur die alte Frist gelöscht
   ui = neueUi();
@@ -1645,6 +1673,7 @@ function renderDorf(phase) {
     return h("li", { class: tot ? "tot" : null },
       h("span", { class: "haus", "aria-hidden": "true" }),
       h("span", { class: "wer" }, sauber(p.name)),
+      p.bot ? h("span", { class: "status" }, "(Bot)") : null,
       phase === "lobby" ? null : h("span", { class: "status" }, tot ? "tot" : "lebt"),
       phase !== "lobby" && phase !== "erbe" && p.id === S.game.hauptmann ? h("span", { class: "amt" }, "Hauptmann") : null);
   }));
@@ -1662,14 +1691,14 @@ function wahl(key, text, aktiv, onclick) {
 
 function spielerWahl(leute, aktivId, beiTipp) {
   return h("div", { class: "auswahl" }, leute.map((p) =>
-    wahl(p.id, sauber(p.name), p.id === aktivId, () => beiTipp(p.id))));
+    wahl(p.id, anzeigeName(p), p.id === aktivId, () => beiTipp(p.id))));
 }
 
 // ----- Lobby -----
 
 function lobbyListe(spieler) {
   return h("ul", { class: "liste" }, spieler.map((p) =>
-    h("li", {}, h("span", {}, p.name), h("span", {}, mitApp(S.game) ? "dabei" : p.role ? "✓ eingetragen" : "Rolle fehlt noch"))));
+    h("li", {}, h("span", {}, anzeigeName(p)), h("span", {}, mitApp(S.game) ? "dabei" : p.role ? "✓ eingetragen" : "Rolle fehlt noch"))));
 }
 
 function ansichtWartendeLobby() {
@@ -1779,6 +1808,8 @@ function verteilungTeil() {
       wahl("verteilung karten", "Karten am Tisch", !app, () => setze("karten")),
       wahl("verteilung app", "Die App verteilt", app, () => setze("app"))) : null,
     absatz(app ? "Die App mischt und verteilt die Karten beim Start." : "Ihr verteilt echte Karten am Tisch und jeder trägt seine Rolle ein."),
+    ...(!raum.host || raum.probe ? [] : app ? botTeil()
+      : [h("h2", {}, "Bots"), absatz("Bots gibt es nur, wenn die App die Karten verteilt.")]),
     ...(app ? deckTeil() : []),
   ];
 }
@@ -1882,7 +1913,7 @@ function stimmenListe(wort = "gegen ") {
   return [
     h("h2", {}, "Die Stimmen"),
     h("ul", { class: "liste" }, S.game.roster.filter((p) => Object.hasOwn(votes, p.id)).map((p) =>
-      h("li", {}, h("span", {}, sauber(p.name)),
+      h("li", {}, h("span", {}, anzeigeName(p)),
         h("span", {}, votes[p.id] === "none" ? "Enthaltung" : wort + nameVon(votes[p.id]))))),
   ];
 }
@@ -1955,6 +1986,7 @@ function ansichtSpiel(phase) {
     case "day": {
       const { n, noetig } = standText();
       return [h("h1", {}, "Tag " + g.round), hinweis, absatz("Das ist in der Nacht passiert."), toteListe(), nachfolgerText(),
+        ...botWorteTeil(),
         absatz("Sprecht am Tisch darüber, wer ein Werwolf sein könnte."),
         ...bereitKnopf(lebtIch, "Abstimmung starten", `${n} bereit, ${noetig} werden gebraucht`)];
     }
@@ -1977,12 +2009,20 @@ function ansichtSpiel(phase) {
         : g.winner === "wolf" ? "Die Werwölfe gewinnen" : "Das Dorf gewinnt"),
         stichText(), toteListe(),
         h("h2", {}, "Alle Rollen"),
-        h("ul", { class: "liste" }, g.roster.map((p) => h("li", {}, h("span", {}, sauber(p.name)), h("span", {},
+        h("ul", { class: "liste" }, g.roster.map((p) => h("li", {}, h("span", {}, anzeigeName(p)), h("span", {},
           rollenName(p.role) + (p.id === g.diebId ? " (war Dieb)" : "") + (partnerVon(g, p.id) ? " (verliebt)" : "") + (p.id === g.hauptmann ? " (Hauptmann)" : ""))))),
         ...stimmenListe(),
         absatz(mitApp(g) ? "In der nächsten Runde verteilt die App neue Karten." : "Mischt die Karten neu, bevor ihr weiterspielt.", "leise"),
         knopf("Neue Runde", () => befehl("neueRunde"))];
   }
+}
+
+function botWorteTeil() {
+  const worte = S.game.worte || [];
+  if (!worte.length) return [];
+  return [h("h2", {}, "Die Bots sagen"),
+    h("ul", { class: "liste" }, worte.map((w) =>
+      h("li", {}, h("span", {}, anzeigeName(spielerIn(w.id))), h("span", {}, String(w.text ?? "")))))];
 }
 
 function bereitKnopf(lebtIch, text, stand) {
@@ -2016,7 +2056,7 @@ function nachtAktion(ich) {
       h("h2", {}, "Wen fresst ihr?"),
       rudel.length ? h("ul", { class: "liste" }, rudel.map((p) => {
         const pick = gueltigeAktion(g, S.actions, p.id)?.pick;
-        return h("li", {}, h("span", {}, sauber(p.name) + " (Werwolf)"), h("span", {}, pick ? "wählt " + nameVon(pick) : "überlegt noch"));
+        return h("li", {}, h("span", {}, anzeigeName(p) + " (Werwolf)"), h("span", {}, pick ? "wählt " + nameVon(pick) : "überlegt noch"));
       })) : absatz("Du bist der einzige Werwolf."),
       spielerWahl(ziele, a?.pick, (id) => {
         if (meineAktion()?.pick !== id) schreibeAktion({ pick: id, done: false });
@@ -2173,7 +2213,7 @@ function amorAktion() {
     h("h2", {}, "Wer soll sich verlieben?"),
     absatz("Wähle genau zwei Spieler, auch dich selbst, wenn du willst."),
     h("div", { class: "auswahl" }, lebende(S.game).map((p) =>
-      wahl(p.id, sauber(p.name), ui.paar.includes(p.id), () => tippe(p.id)))),
+      wahl(p.id, anzeigeName(p), ui.paar.includes(p.id), () => tippe(p.id)))),
     knopf("Fertig", () => schreibeAktion({ pick: ui.paar[0], pick2: ui.paar[1], done: true }), { aus: ui.paar.length !== 2 })];
 }
 
@@ -2332,6 +2372,7 @@ function start() {
   if (typeof name === "string") ablageName = name.trim().slice(0, 14);
   $("start-name").value = $("name-feld").value = ablageName;
 
+  setInterval(botTakt, 700);
   if (PROBESPIEL) {
     probeSpiel();
     return;
@@ -2351,17 +2392,16 @@ function start() {
   setInterval(takt, 3000);
 }
 
-// ===== Probespiel mit Bots, erreichbar über ?probe=spiel in der Adresse =====
+// ===== Bots im echten Raum und im Probespiel (?probe=spiel), gesteuert nur vom Gastgeber =====
 
 const BOT_NAMEN = ["Anna", "Ben", "Clara", "David", "Emma", "Felix", "Greta", "Hannes", "Ida", "Jonas", "Karl"];
-const BOT_MINDESTENS = 3;
+const botGrenzen = () => (raum.probe ? { min: 3, max: BOT_NAMEN.length } : { min: 0, max: 6 });
 const botId = (i) => "s-bot" + String(i).padStart(7, "0");
 const BOT_IDS = BOT_NAMEN.map((_, i) => botId(i));
 const istBot = (id) => BOT_IDS.includes(id);
 
 let probeRolle = null;       // gewünschte Rolle des Menschen, null heisst Zufall
 let probeTisch = null;       // Karten am Tisch, { kennung, karten, rest }
-let botOpfer = { kennung: null, ids: [] }; // pro Nacht einmal gemischt
 const botPlan = new Map();   // Bot-ID zu { kennung, ab }
 
 function gemischt(liste) {
@@ -2384,29 +2424,39 @@ function probeSpiel() {
   $("probe-hinweis").hidden = false;
   $("probe-ende").href = location.pathname;
   for (let i = 0; i < 5; i++) hostVerarbeite({ t: "hello", id: BOT_IDS[i], name: BOT_NAMEN[i] });
-  setInterval(botTakt, 700);
 }
 
 const botsDa = () => BOT_IDS.filter((id) => S.players[id]);
 
+// Ob es noch einen Bot mehr oder weniger geben darf.
+function botZahlErlaubt(um) {
+  const zahl = botsDa().length + um;
+  const { min, max } = botGrenzen();
+  return S.game.phase === "lobby" && (raum.probe || mitApp(S.game)) && zahl >= min && zahl <= max
+    && (um < 0 || Object.keys(S.players).length < MAX_SPIELER);
+}
+
 function botZahlAendern(um) {
-  const zahl = botsDa().length;
-  if (S.game.phase !== "lobby" || zahl + um < BOT_MINDESTENS || zahl + um > BOT_IDS.length) return;
+  if (!raum?.host || !S.game || !botZahlErlaubt(um)) return;
   // Ein eigenes Kartenset wächst und schrumpft mit den Dorfbewohnern, sonst gilt wieder der Vorschlag.
   const deck = S.game.deck;
   if (deck) S.game = { ...S.game, deck: deck.dorf + um >= 0 ? { ...deck, dorf: deck.dorf + um } : null };
-  hostVerarbeite(um > 0 ? { t: "hello", id: BOT_IDS[zahl], name: BOT_NAMEN[zahl] } : { t: "player", id: BOT_IDS[zahl - 1], data: null });
+  if (um < 0) { hostVerarbeite({ t: "player", id: botsDa().at(-1), data: null }); return; }
+  // Namen, die schon ein Mensch trägt, kommen zuletzt dran.
+  const belegt = Object.values(S.players).map((p) => sauber(p.name).toLowerCase());
+  const frei = BOT_NAMEN.map((name, i) => ({ id: BOT_IDS[i], name })).filter((b) => !S.players[b.id]);
+  hostVerarbeite({ t: "hello", ...(frei.find((b) => !belegt.includes(b.name.toLowerCase())) || frei[0]) });
 }
 
 function botTeil() {
-  const zahl = botsDa().length;
   const stelle = (um) => h("button", { type: "button", "data-key": "bots " + um, "aria-label": um > 0 ? "Ein Bot mehr" : "Ein Bot weniger",
-    disabled: um > 0 ? zahl >= BOT_IDS.length : zahl <= BOT_MINDESTENS, onclick: () => botZahlAendern(um) }, um > 0 ? "+" : "−");
+    disabled: !botZahlErlaubt(um), onclick: () => botZahlAendern(um) }, um > 0 ? "+" : "−");
   return [
     h("h2", {}, "Bots"),
-    absatz("Die Bots spielen von allein mit, du spielst am eigenen Handy ganz normal."),
+    absatz(raum.probe ? "Die Bots spielen von allein mit, du spielst am eigenen Handy ganz normal."
+      : "Bots füllen eure Runde auf und spielen von allein mit."),
     h("ul", { class: "liste deck" }, h("li", {}, h("span", {}, "Zahl der Bots"),
-      h("div", { class: "stell" }, stelle(-1), h("span", {}, String(zahl)), stelle(1)))),
+      h("div", { class: "stell" }, stelle(-1), h("span", {}, String(botsDa().length)), stelle(1)))),
   ];
 }
 
@@ -2451,82 +2501,257 @@ function botsRollenEintragen() {
   }
 }
 
-// Was ein Bot gerade schuldet, als { was, tu } oder null. tu liefert die Änderung an seiner Aktion erst beim Handeln.
-function botAufgabe(id) {
-  const g = S.game;
-  const leben = lebende(g);
-  const a = gueltigeAktion(g, S.actions, id);
-  const nachruf = ["hunter", "erbe"].includes(g.phase); // hier handelt ein Toter
-  if (g.phase === "end" || a?.done || !spielerIn(id) || !istWach(g) || !darfHandeln(g, id)) return null;
-  if (!nachruf && !leben.some((p) => p.id === id)) return null;
-  const andere = leben.filter((p) => p.id !== id);
-  const fertig = { was: "fertig", tu: () => ({ done: true }) };
+// ----- Logik der Bots, ohne DOM und ohne Netzwerk. z ist immer { game, actions, log } -----
 
-  if (["gewaehlt", "day", "verdict"].includes(g.phase)) {
-    // Der Mensch darf in Ruhe lesen, die Bots folgen erst nach ihm.
-    if (!leben.some((p) => p.id === S.uid)) return { ...fertig, warte: 4000 };
-    return gueltigeAktion(g, S.actions, S.uid)?.done ? fertig : null;
+// runden: [{ round, votes }], tote: [{ id, role, round }], behauptungen: Bot-Seherin zu { Ziel: "wolf" oder "gut" },
+// privat: Bot-Seherin zu ihren Ergebnissen, ziele: am Tag angekündigtes Ziel je Bot.
+// Mitwölfe und Partner stehen schon im Spielstand, jeder Bot liest davon nur das Eigene.
+const leeresLog = () => ({ runden: [], tote: [], hauptmann: null, behauptungen: {}, privat: {}, ziele: {} });
+
+const rolleVon = (game, id) => game.roster.find((p) => p.id === id)?.role;
+
+// Die Bot-Seherin, der alle glauben, aber nur solange es genau eine Behauptung gibt.
+function behaupteteSeherin(log) {
+  const ids = Object.keys(log.behauptungen);
+  return ids.length === 1 ? ids[0] : null;
+}
+
+// Wie verdächtig das Ziel für einen Bot ist, bot null steht für einen neutralen Dorfbewohner.
+function verdacht(bot, ziel, { game, log }) {
+  if (bot !== null) {
+    if (partnerVon(game, bot) === ziel) return -100;
+    if (rolleVon(game, bot) === "wolf" && rolleVon(game, ziel) === "wolf") return -50;
+    const ergebnis = log.privat[bot]?.[ziel];
+    if (ergebnis) return ergebnis === "wolf" ? 100 : -100;
   }
-  if (["karten", "verliebt"].includes(g.phase)) return fertig;
-  if (g.phase === "wahl") return { was: "wahl", tu: () => ({ pick: einerVon(leben), done: true }) };
-  if (g.phase === "vote" || nachruf) return { was: "wahl", tu: () => ({ pick: einerVon(andere), done: true }) };
-  if (g.phase === "dieb") return diebWahlGueltig(a?.pick) ? fertig : { was: "karte", tu: () => ({ pick: Math.random() < 0.5 ? "0" : "1" }) };
+  let wert = 0.4 * (streuwert([game.gameId, bot, ziel].join("/")) / 2 ** 32);
+  for (const { votes } of log.runden) {
+    const gegen = votes[ziel];
+    const toter = log.tote.find((t) => t.id === gegen);
+    if (toter) wert += toter.role === "wolf" ? -2 : 1;
+    if (bot !== null && gegen === bot) wert += 0.5;
+  }
+  const seherin = behaupteteSeherin(log);
+  const aussage = seherin && log.behauptungen[seherin][ziel];
+  if (aussage) wert += aussage === "wolf" ? 3 : -3;
+  return wert;
+}
+
+// Die ID mit dem höchsten Wert oder null.
+function spitzeVon(leute, wert) {
+  let beste = null;
+  for (const p of leute) {
+    const w = wert(p);
+    if (!beste || w > beste.w) beste = { id: p.id, w };
+  }
+  return beste?.id ?? null;
+}
+
+// Gegen wen ein Bot am Tag ist. Nie gegen sich selbst, den Partner oder einen Mitwolf, solange es jemand anderen gibt.
+function botZiel(id, z) {
+  const { game } = z;
+  const andere = lebende(game).filter((p) => p.id !== id);
+  const ohne = andere.filter((p) => p.id !== partnerVon(game, id));
+  const beute = ohne.filter((p) => p.role !== "wolf");
+  if (rolleVon(game, id) === "wolf" && beute.length) return spitzeVon(beute, (p) => verdacht(null, p.id, z));
+  return spitzeVon(ohne.length ? ohne : andere, (p) => verdacht(id, p.id, z));
+}
+
+// Die Stimme folgt der Ankündigung vom Tag, außer das Ziel lebt nicht mehr.
+function botStimme(id, z) {
+  const ziel = z.log.ziele[id];
+  return lebende(z.game).some((p) => p.id === ziel) ? ziel : botZiel(id, z);
+}
+
+// Gemeinsames Opfer aller Bot-Wölfe. Lebende menschliche Werwölfe geben es vor, null heisst, sie sind sich noch nicht einig.
+function botWolfsZiel({ game, actions, log }) {
+  const ziele = wolfsZiele(game);
+  const gueltig = (id) => ziele.some((p) => p.id === id);
+  const menschen = lebende(game).filter((p) => p.role === "wolf" && !p.bot);
+  if (menschen.length) {
+    const picks = menschen.map((p) => gueltigeAktion(game, actions, p.id)?.pick);
+    return gueltig(picks[0]) && picks.every((x) => x === picks[0]) ? picks[0] : null;
+  }
+  const eigene = botWolfsZiele(game);
+  const passt = (id) => eigene.some((p) => p.id === id);
+  const seherin = behaupteteSeherin(log);
+  if (passt(seherin)) return seherin;
+  if (passt(game.hauptmann)) return game.hauptmann;
+  const treffer = (id) => log.runden.filter((r) => rolleVon(game, r.votes[id]) === "wolf").length;
+  return spitzeVon(eigene, (p) => treffer(p.id) + streuwert([game.gameId, game.round, p.id].join("/")) / 2 ** 32);
+}
+
+function botTrank(id, z) {
+  const { game, actions, log } = z;
+  const opfer = wolfsOpfer(game, actions);
+  const wichtig = opfer && [id, partnerVon(game, id), behaupteteSeherin(log), game.hauptmann].includes(opfer);
+  const heal = Boolean(opfer) && !game.healUsed && (wichtig || Math.random() < (game.round === 1 ? 0.5 : 0.25));
+  const andere = lebende(game).filter((p) => p.id !== id && p.id !== opfer);
+  const schlimmster = spitzeVon(andere, (p) => verdacht(id, p.id, z));
+  // Nennt die behauptete Seherin jemanden einen Werwolf, genügt das auch nach früheren guten Stimmen.
+  const genannt = andere.find((p) => p.id !== partnerVon(game, id) && log.behauptungen[behaupteteSeherin(log)]?.[p.id] === "wolf");
+  const gift = genannt?.id ?? (schlimmster && verdacht(id, schlimmster, z) >= 3 ? schlimmster : null);
+  return { heal, poison: game.poisonUsed ? null : gift, done: true };
+}
+
+function botErbe(id, z) {
+  const leben = lebende(z.game).filter((p) => p.id !== id);
+  const rudel = rolleVon(z.game, id) === "wolf" ? leben.filter((p) => p.role === "wolf") : [];
+  return spitzeVon(rudel.length ? rudel : leben, (p) => -verdacht(id, p.id, z));
+}
+
+// Was ein Bot gerade schuldet, als { was, tu } oder null. tu liefert seine Aktion erst beim Handeln.
+function botAufgabe(id, z) {
+  const { game: g, actions } = z;
+  const leben = lebende(g);
+  const a = gueltigeAktion(g, actions, id);
+  const nachruf = ["hunter", "erbe"].includes(g.phase); // hier handelt ein Toter
+  if (["lobby", "end"].includes(g.phase) || a?.done || !rolleVon(g, id) || !istWach(g) || !darfHandeln(g, id)) return null;
+  if (!nachruf && !leben.some((p) => p.id === id)) return null;
+  const fertig = { was: "fertig", tu: () => ({ done: true }) };
+  const waehle = (pick) => ({ was: "wahl", tu: () => ({ pick: pick(), done: true }) });
+
+  if (["karten", "verliebt", "gewaehlt", "day", "verdict"].includes(g.phase)) {
+    // Die Menschen dürfen in Ruhe lesen und reden, die Bots folgen erst nach der Hälfte von ihnen.
+    const menschen = leben.filter((p) => !p.bot);
+    if (!menschen.length) return { ...fertig, warte: 4000 };
+    return menschen.filter((p) => gueltigeAktion(g, actions, p.id)?.done).length * 2 >= menschen.length ? fertig : null;
+  }
+  if (g.phase === "wahl") return waehle(() => einerVon(leben));
+  if (g.phase === "vote") return waehle(() => botStimme(id, z));
+  if (g.phase === "hunter") return waehle(() => spitzeVon(leben, (p) => verdacht(id, p.id, z)));
+  if (g.phase === "erbe") return waehle(() => botErbe(id, z));
+  if (g.phase === "dieb") return waehle(() => (Math.random() < 0.5 ? "0" : "1"));
   if (g.phase === "amor") {
     return { was: "paar", tu: () => { const [x, y] = gemischt(leben); return { pick: x.id, pick2: y.id, done: true }; } };
   }
   if (g.phase !== "night") return null;
 
-  const rolle = spielerIn(id).role;
+  const rolle = rolleVon(g, id);
   if (rolle === "wolf") {
-    const ziele = wolfsZiele(g);
-    if (!ziele.length) return fertig;
-    const ziel = botWolfsZiel(ziele);
-    if (!ziel) return null; // der menschliche Werwolf überlegt noch
+    if (!wolfsZiele(g).length) return fertig;
+    const ziel = botWolfsZiel(z);
+    if (!ziel) return null; // die menschlichen Werwölfe überlegen noch
     if (a?.pick !== ziel) return { was: "opfer " + ziel, tu: () => ({ pick: ziel, done: false }) };
-    return wolfsOpfer(g, S.actions) !== null ? { ...fertig, was: "fertig " + ziel } : null;
+    return wolfsOpfer(g, actions) !== null ? { ...fertig, was: "fertig " + ziel, warte: 0 } : null;
   }
-  if (rolle === "seherin") return a?.pick ? fertig : { was: "pruefen", tu: () => ({ pick: einerVon(andere) }) };
-  if (rolle === "hexe") {
-    if (!woelfeFertig(g, S.actions)) return null;
-    return { was: "trank", tu: () => {
-      const opfer = wolfsOpfer(g, S.actions);
-      return {
-        heal: Boolean(opfer) && !g.healUsed && Math.random() < 0.5,
-        poison: !g.poisonUsed && Math.random() < 0.15 ? einerVon(andere.filter((p) => p.id !== opfer)) : null,
-        done: true,
-      };
-    } };
+  if (rolle === "seherin") {
+    const andere = leben.filter((p) => p.id !== id);
+    const offene = andere.filter((p) => !z.log.privat[id]?.[p.id] && p.id !== partnerVon(g, id));
+    return waehle(() => spitzeVon(offene.length ? offene : andere, (p) => verdacht(id, p.id, z)));
   }
+  if (rolle === "hexe") return woelfeFertig(g, actions) ? { was: "trank", tu: () => botTrank(id, z) } : null;
   return fertig; // Tarnaufgabe ohne Erzähler
 }
 
-// Ein lebender menschlicher Werwolf gibt das Opfer vor, sonst gilt die Liste der Nacht.
-function botWolfsZiel(ziele) {
-  const g = S.game;
-  if (lebende(g).some((p) => p.id === S.uid && p.role === "wolf")) {
-    const pick = gueltigeAktion(g, S.actions, S.uid)?.pick;
-    return ziele.some((p) => p.id === pick) ? pick : null;
-  }
-  const kennung = g.gameId + "/" + g.round;
-  if (botOpfer.kennung !== kennung) botOpfer = { kennung, ids: gemischt(g.roster.map((p) => p.id)) };
-  return botOpfer.ids.find((id) => ziele.some((p) => p.id === id)) ?? null;
+// ----- Was die Bots am Tag sagen -----
+
+const SATZ_TIPP = [
+  (x) => `Ich habe noch keinen klaren Verdacht, ich tippe auf ${x}.`,
+  (x) => `Ich weiß noch wenig. Mein Bauch sagt ${x}.`,
+  (x) => `${x} ist mir heute zu ruhig.`,
+  (x) => `Beweisen kann ich nichts, aber ich stimme gegen ${x}.`,
+  (x) => `Habt ihr ${x} beobachtet? Ich traue dem Frieden nicht.`,
+];
+const SATZ_GEGEN_DORF = [
+  (x, y, r) => `Ich verdächtige ${x}, denn ${x} hat gegen ${y} gestimmt und ${y} war ${r}.`,
+  (x, y, r) => `${x} hat gegen ${y} gestimmt und ${y} war ${r}. Das ist kein Zufall.`,
+  (x, y, r) => `Denkt an ${y} (${r}). Wer hat gegen ${y} gestimmt? ${x}.`,
+];
+const SATZ_GEGEN_MICH = [
+  (x) => `Ich verdächtige ${x}, denn ${x} hat gegen mich gestimmt.`,
+  (x) => `${x} hat gegen mich gestimmt. Warum wohl?`,
+];
+const SATZ_SEHERIN_SAGT = [
+  (x, s) => `Ich glaube ${s}. ${x} ist ein Werwolf.`,
+  (x, s) => `${s} hat ${x} als Werwolf genannt, da stimme ich mit.`,
+  (x) => `Für mich ist es klar, heute muss ${x} gehen.`,
+];
+
+// Der beste öffentliche Grund gegen das Ziel, nr wechselt die Vorlage.
+function botSatz(id, ziel, { game, log }, nr) {
+  const name = (x) => game.roster.find((p) => p.id === x).name;
+  const nimm = (vorlagen, ...werte) => vorlagen[nr % vorlagen.length](name(ziel), ...werte);
+  const seherin = behaupteteSeherin(log);
+  if (seherin && log.behauptungen[seherin][ziel] === "wolf") return nimm(SATZ_SEHERIN_SAGT, name(seherin));
+  const stimmen = log.runden.map((r) => r.votes[ziel]).reverse();
+  const unschuldig = log.tote.find((t) => t.role !== "wolf" && stimmen.includes(t.id));
+  if (unschuldig) return nimm(SATZ_GEGEN_DORF, name(unschuldig.id), ROLLEN[unschuldig.role]);
+  if (stimmen.includes(id)) return nimm(SATZ_GEGEN_MICH);
+  return nimm(SATZ_TIPP);
 }
+
+// Hat die Bot-Seherin einen lebenden Werwolf gefunden, offenbart sie sich. Liefert ihren Satz oder null.
+function seherinSatz(id, { game, log }) {
+  const bekannt = log.behauptungen[id];
+  const lebt = (x) => lebende(game).some((p) => p.id === x);
+  const wissen = Object.entries(log.privat[id] || {}).filter(([x]) => x !== partnerVon(game, id));
+  if (!bekannt && !wissen.some(([x, was]) => was === "wolf" && lebt(x))) return null;
+  log.behauptungen[id] = Object.fromEntries(wissen);
+  const ziel = botZiel(id, { game, log });
+  const name = (x) => game.roster.find((p) => p.id === x).name;
+  const gute = wissen.filter(([x, was]) => was === "gut" && lebt(x) && !bekannt?.[x]).map(([x]) => name(x));
+  const neuer = !bekannt?.[ziel];
+  return [
+    !bekannt ? "Ich bin die Seherin." : null,
+    log.behauptungen[id][ziel] !== "wolf" ? `Als Seherin tippe ich heute auf ${name(ziel)}.`
+      : neuer ? `${name(ziel)} ist ein Werwolf.` : `Ich bleibe dabei, ${name(ziel)} ist ein Werwolf.`,
+    !gute.length ? null : gute.length === 1 ? `${gute[0]} ist unschuldig.`
+      : `${gute.slice(0, -1).join(", ")} und ${gute.at(-1)} sind unschuldig.`,
+  ].filter(Boolean).join(" ");
+}
+
+// Sätze aller lebenden Bots, die Seherin zuerst, damit die anderen ihr folgen können. Merkt sich die Ziele für die Abstimmung.
+function botWorte(game, log) {
+  const z = { game, log };
+  const bots = lebende(game).filter((p) => p.bot);
+  log.ziele = {};
+  const sagt = bots.map((p) => ({ id: p.id, text: p.role === "seherin" ? seherinSatz(p.id, z) : null })).filter((w) => w.text);
+  const start = Math.floor(Math.random() * 30);
+  for (const p of bots) {
+    log.ziele[p.id] = botZiel(p.id, z);
+    if (!sagt.some((w) => w.id === p.id)) sagt.push({ id: p.id, text: botSatz(p.id, log.ziele[p.id], z, start + sagt.length) });
+  }
+  return sagt;
+}
+
+// Läuft beim Gastgeber nach jedem Schritt von nextState, schreibt ins Protokoll und liefert das Spiel samt Sätzen am Tag.
+function botGedaechtnis(davor, neu, actions, log) {
+  if (!neu.roster.some((p) => p.bot)) return neu;
+  if (davor.phase === "vote" && neu.phase !== "vote") log.runden.push({ round: davor.round, votes: neu.report.votes });
+  for (const id of Object.keys(neu.dead)) {
+    if (!Object.hasOwn(davor.dead, id)) log.tote.push({ id, role: rolleVon(neu, id), round: neu.dead[id].round });
+  }
+  log.hauptmann = neu.hauptmann;
+  if (davor.phase === "night" && neu.phase !== "night") {
+    for (const p of lebende(davor).filter((x) => x.bot && x.role === "seherin")) {
+      const ziel = gueltigeAktion(davor, actions, p.id)?.pick;
+      if (rolleVon(davor, ziel)) log.privat[p.id] = { ...log.privat[p.id], [ziel]: rolleVon(davor, ziel) === "wolf" ? "wolf" : "gut" };
+    }
+  }
+  if (neu.phase === "day") return davor.phase === "day" ? neu : { ...neu, worte: botWorte(neu, log) };
+  return neu.worte ? { ...neu, worte: null } : neu;
+}
+
+// ----- Steuerung der Bots beim Gastgeber -----
 
 // Jeder Bot wartet einzeln, erledigt ist eine Aufgabe, sobald sie im Spielstand steht.
 function botTakt() {
+  if (!raum?.host || !S.da || !S.game) return;
   if (S.game.phase === "lobby") {
     botPlan.clear();
-    if (!mitApp(S.game)) botsRollenEintragen();
+    if (raum.probe && !mitApp(S.game)) botsRollenEintragen();
     return;
   }
+  S.log ||= leeresLog();
   for (const id of botsDa()) {
-    const aufgabe = botAufgabe(id);
-    if (!aufgabe) { botPlan.delete(id); continue; }
     const g = S.game;
+    const aufgabe = botAufgabe(id, { game: g, actions: S.actions, log: S.log });
+    if (!aufgabe) { botPlan.delete(id); continue; }
     const kennung = [g.gameId, g.step, g.nightStep, aufgabe.was].join("/");
     const plan = botPlan.get(id);
     if (plan?.kennung !== kennung) {
-      botPlan.set(id, { kennung, ab: Date.now() + (aufgabe.warte ?? 1000 + Math.random() * 2000) });
+      botPlan.set(id, { kennung, ab: Date.now() + (aufgabe.warte ?? 1500 + Math.random() * 2500) });
     } else if (Date.now() >= plan.ab) {
       botPlan.delete(id);
       const { pick = null, pick2 = null, heal = false, poison = null, done = false } = gueltigeAktion(g, S.actions, id) || {};
