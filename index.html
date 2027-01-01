@@ -135,14 +135,10 @@ p { margin: 0; overflow-wrap: anywhere; }
 .spiel > h1, .spiel > h2, .spiel > p { text-align: center; text-wrap: balance; }
 .spiel > h2 { margin-top: 10px; }
 .augen-zu { position: fixed; inset: 0; display: grid; place-content: center; pointer-events: none; }
-.worte, .stimmen { list-style: none; margin: 0; padding: 0; }
-.worte li, .stimmen li { padding: 10px 0; border-bottom: 1px solid var(--flaeche); overflow-wrap: anywhere; }
-.worte li:last-child, .stimmen li:last-child { border-bottom: 0; }
+.worte { list-style: none; margin: 0; padding: 0; }
+.worte li { padding: 10px 0; border-bottom: 1px solid var(--flaeche); overflow-wrap: anywhere; }
+.worte li:last-child { border-bottom: 0; }
 .worte b { display: block; font-size: 16px; line-height: 1.3; color: var(--licht); }
-.stimmen div { display: flex; justify-content: space-between; gap: 12px; font-weight: 700; }
-.stimmen div > * { min-width: 0; }
-.stimmen div > :last-child { flex: none; }
-.stimmen p { font-size: 17px; line-height: 1.35; color: var(--leise); }
 
 /* Verbindung und Einladung */
 .netz { position: sticky; top: 0; z-index: 2; background: var(--blut); color: var(--auf-licht); font-size: 15px; font-weight: 700; line-height: 1.25; text-align: center; padding: 6px 12px; }
@@ -224,7 +220,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script>
 // Bei jeder Änderung an der Datei die letzte Stelle um eins erhöhen (0.27, 0.28 usw.), damit man am Handy sieht, ob das Update angekommen ist.
-const FASSUNG = "Fassung 0.30";
+const FASSUNG = "Fassung 0.31";
 if (typeof document !== "undefined") {
   const zeigeFassung = () => document.querySelectorAll(".fassung").forEach((el) => { el.textContent = FASSUNG; });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", zeigeFassung); else zeigeFassung();
@@ -2350,21 +2346,15 @@ function toteListe() {
     { danach: "war " + rollenName(spielerIn(id)?.role) + (wie[S.game.dead[id]?.cause] || "") }))));
 }
 
-// Nach Ziel gruppiert, die meisten Stimmen zuerst, Enthaltungen am Ende.
-function stimmenListe() {
+// Je Wähler eine Zeile, rechts seine Wahl.
+function stimmenListe(wort = "gegen ") {
   const votes = S.game.report?.votes;
   if (!votes) return [];
-  const waehler = S.game.roster.filter((p) => Object.hasOwn(votes, p.id));
-  const gruppen = [...S.game.roster.map((p) => p.id), "none"]
-    .map((ziel) => ({ ziel, von: waehler.filter((p) => votes[p.id] === ziel) }))
-    .filter((x) => x.von.length)
-    .sort((x, y) => (x.ziel === "none") - (y.ziel === "none") || y.von.length - x.von.length);
   return [
     h("h2", {}, "Die Stimmen"),
-    h("ul", { class: "stimmen" }, gruppen.map(({ ziel, von }) => h("li", {},
-      h("div", {}, h("span", {}, ziel === "none" ? "Enthaltung" : anzeigeName(spielerIn(ziel))),
-        h("span", {}, von.length === 1 ? "1 Stimme" : von.length + " Stimmen")),
-      absatz("von " + von.map((p) => sauber(p.name)).join(", "))))),
+    h("ul", { class: "liste" }, S.game.roster.filter((p) => Object.hasOwn(votes, p.id)).map((p) =>
+      h("li", {}, h("span", {}, anzeigeName(p)),
+        h("span", {}, votes[p.id] === "none" ? "Enthaltung" : wort + nameVon(votes[p.id]))))),
   ];
 }
 
@@ -2403,7 +2393,7 @@ function ansichtSpiel(phase) {
       return [h("h1", {}, "Euer Hauptmann"), hinweis,
         h("p", { class: "ergebnis" }, marke(spielerIn(g.hauptmann) || {}, true, { "aria-hidden": "true" }), aussageTeil(nameVon(g.hauptmann))),
         g.report?.tie ? absatz("Bei Gleichstand hat das Los entschieden.", "leise") : null,
-        ...stimmenListe(),
+        ...stimmenListe("für "),
         ...bereitKnopf(lebtIch, "Weiter", `${n} bereit, ${noetig} werden gebraucht`)];
     }
 
